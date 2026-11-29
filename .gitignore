@@ -1,0 +1,34 @@
+# Compiled binaries
+/bin/
+/dist/
+/vraxter-ui
+*.exe
+
+# Cryptographic private keys & certificates (NEVER commit secrets or certs)
+*.key
+*.pem
+*.crt
+*.p12
+
+# Go coverage & profiling artifacts
+*.out
+*.cov
+*.prof
+*.pprof
+*.test
+coverage.*
+$cov*
+$prof
+
+# Web frontend build & dependency caches (web/dist/index.html IS tracked for go:embed)
+web/node_modules/
+web/.astro/
+web/.vite/
+
+# Environment, OS, and IDE files
+.env
+.env.*
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
