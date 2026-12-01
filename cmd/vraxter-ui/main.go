@@ -110,7 +110,7 @@ func normalizeAddr(raw string, hasMTLS bool) string {
 	// Local filesystem socket path (Windows drive path, relative/absolute slash or .sock)
 	isPath := strings.ContainsAny(trimmed, `/\`) || strings.HasSuffix(strings.ToLower(trimmed), ".sock")
 	if isPath && !hasMTLS {
-		slashed := filepath.ToSlash(trimmed)
+		slashed := strings.ReplaceAll(filepath.ToSlash(trimmed), `\`, "/")
 		if !strings.HasPrefix(slashed, "/") {
 			slashed = "/" + slashed
 		}
