@@ -1,56 +1,248 @@
-package tui_test
+package tui
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"strings"
 	"testing"
 	"time"
 
+	"charm.land/bubbles/v2/spinner"
 	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	vraxterv1 "github.com/vraxter/core/pkg/api/v1"
 	"github.com/vraxter/ui/rpc"
-	"github.com/vraxter/ui/tui"
+	"github.com/vraxter/ui/theme"
 )
 
-type stubConfigServer struct {
+type fakeWorkstationServer struct {
 	vraxterv1.UnimplementedConfigServiceServer
+	vraxterv1.UnimplementedEventServiceServer
+	vraxterv1.UnimplementedApprovalServiceServer
+	vraxterv1.UnimplementedSkillServiceServer
+	vraxterv1.UnimplementedAuditServiceServer
+	vraxterv1.UnimplementedSessionServiceServer
+
+	pendingTickets []*vraxterv1.ApprovalTicket
+	auditValid     bool
+	converseErr    error
+	blastErr       error
 }
 
-func (stubConfigServer) GetHealth(_ context.Context, req *vraxterv1.GetHealthRequest) (*vraxterv1.GetHealthResponse, error) {
+func (f *fakeWorkstationServer) GetHealth(_ context.Context, req *vraxterv1.GetHealthRequest) (*vraxterv1.GetHealthResponse, error) {
 	return &vraxterv1.GetHealthResponse{
 		Status: &vraxterv1.HealthStatus{
 			Running:          true,
 			TenantId:         req.GetTenantId(),
 			VerticalId:       req.GetVerticalId(),
 			AirgapMode:       true,
-			AuditValid:       true,
-			AuditEntries:     7,
+			AuditValid:       f.auditValid,
+			AuditEntries:     19,
 			CognitiveCircuit: "closed",
 		},
 	}, nil
 }
 
-func (stubConfigServer) GetConfig(_ context.Context, req *vraxterv1.GetConfigRequest) (*vraxterv1.GetConfigResponse, error) {
+func (f *fakeWorkstationServer) GetConfig(_ context.Context, req *vraxterv1.GetConfigRequest) (*vraxterv1.GetConfigResponse, error) {
+	cfg := `{"cognitive":{"enabled":true,"provider":"ollama","model":"llama3.1","token_window_budget":64000,"base_url":"http://127.0.0.1:11434"},"security":{"airgap_mode":true,"rbac":{"bindings":[{"principal_id":"local-admin","role":"security_admin"},{"principal_id":"analyst-1","role":"viewer"}]}},"license":{"status":"OFFLINE ENTERPRISE OK"}}`
 	return &vraxterv1.GetConfigResponse{
 		TenantId:   req.GetTenantId(),
 		VerticalId: req.GetVerticalId(),
 		AirgapMode: true,
-		ConfigJson: []byte(`{"airgap_mode":true}`),
+		ConfigJson: []byte(cfg),
 	}, nil
 }
 
-func newTestClient(t *testing.T) *rpc.Client {
+func (f *fakeWorkstationServer) IngestEvent(_ context.Context, _ *vraxterv1.IngestEventRequest) (*vraxterv1.IngestEventResponse, error) {
+	if f.blastErr != nil {
+		return nil, f.blastErr
+	}
+	br := rpc.BlastRadiusResult{
+		RootNodeID: "edge-gw-01",
+		MaxDepth:   3,
+		Nodes: []rpc.AssetNode{
+			{ID: "edge-gw-01", Kind: "gateway", Name: "edge-gw-01", Public: true, Drifted: false},
+			{ID: "db-01", Kind: "postgres", Name: "ledger-db", Drifted: true},
+		},
+		Edges:       []rpc.AssetEdge{{SourceID: "edge-gw-01", TargetID: "db-01", Relation: "routes_to"}},
+		DepthByNode: map[string]int{"edge-gw-01": 0, "db-01": 1},
+	}
+	raw, _ := json.Marshal(br)
+	return &vraxterv1.IngestEventResponse{
+		EventId:  "ev-topo-1",
+		Accepted: true,
+		Results:  []*vraxterv1.ActionResult{{Status: "succeeded", OutputJson: raw}},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) SubscribeTelemetry(req *vraxterv1.SubscribeTelemetryRequest, stream vraxterv1.EventService_SubscribeTelemetryServer) error {
+	details := []byte(`{"tokens_used":8400,"fast_queue":4,"slow_queue":1,"ledger_seq":21,"fuel_consumed":7914159,"peak_memory_bytes":4718592}`)
+	return stream.Send(&vraxterv1.SubscribeTelemetryResponse{
+		Event: &vraxterv1.TelemetryEvent{
+			Id:          "tel-1",
+			TenantId:    req.GetTenantId(),
+			VerticalId:  req.GetVerticalId(),
+			Kind:        "ooda.metrics",
+			DetailsJson: details,
+		},
+	})
+}
+
+func (f *fakeWorkstationServer) ListPending(_ context.Context, _ *vraxterv1.ListPendingRequest) (*vraxterv1.ListPendingResponse, error) {
+	return &vraxterv1.ListPendingResponse{Tickets: f.pendingTickets}, nil
+}
+
+func (f *fakeWorkstationServer) ResolveApproval(_ context.Context, req *vraxterv1.ResolveApprovalRequest) (*vraxterv1.ResolveApprovalResponse, error) {
+	f.pendingTickets = nil
+	return &vraxterv1.ResolveApprovalResponse{
+		Ticket:       &vraxterv1.ApprovalTicket{ApprovalId: req.GetApprovalId(), State: req.GetDecision()},
+		ActionResult: &vraxterv1.ActionResult{ApprovalId: req.GetApprovalId(), Status: "succeeded"},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) InspectSkill(_ context.Context, req *vraxterv1.InspectSkillRequest) (*vraxterv1.InspectSkillResponse, error) {
+	return &vraxterv1.InspectSkillResponse{
+		Skill: &vraxterv1.SkillInfo{
+			Name:       req.GetName(),
+			Version:    "1.0.0",
+			TrustTier:  "corporate",
+			WasmSha256: "7057dbabb02d06cffb08f9bf3124f966d86c90a979e9431237a5157eace35ac4",
+		},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) VerifyChain(_ context.Context, _ *vraxterv1.VerifyChainRequest) (*vraxterv1.VerifyChainResponse, error) {
+	return &vraxterv1.VerifyChainResponse{
+		Valid:              f.auditValid,
+		EntriesChecked:     21,
+		FirstSeq:           1,
+		LastSeq:            21,
+		LastHash:           "04e324dea8fc99e16cdbb11c6102a80819ece3003636fec963ab69fe27643f24",
+		DualSinkConsistent: f.auditValid,
+	}, nil
+}
+
+func (f *fakeWorkstationServer) ListSessions(_ context.Context, _ *vraxterv1.ListSessionsRequest) (*vraxterv1.ListSessionsResponse, error) {
+	return &vraxterv1.ListSessionsResponse{
+		Sessions: []*vraxterv1.Session{{
+			SessionId:      "sess-001",
+			Title:          "TLS Audit Room",
+			OwnerPrincipal: "local-admin",
+			Status:         "open",
+			Participants: []*vraxterv1.SessionParticipant{
+				{Principal: "local-admin", AccessLevel: "owner"},
+				{Principal: "analyst-1", AccessLevel: "observer"},
+			},
+		}},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) CreateSession(_ context.Context, req *vraxterv1.CreateSessionRequest) (*vraxterv1.CreateSessionResponse, error) {
+	return &vraxterv1.CreateSessionResponse{
+		Session: &vraxterv1.Session{
+			SessionId:      "sess-new-42",
+			Title:          req.GetTitle(),
+			OwnerPrincipal: "local-admin",
+			Status:         "open",
+		},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) GetSession(_ context.Context, req *vraxterv1.GetSessionRequest) (*vraxterv1.GetSessionResponse, error) {
+	return &vraxterv1.GetSessionResponse{
+		Session: &vraxterv1.Session{
+			SessionId:      req.GetSessionId(),
+			Title:          "Loaded Session",
+			OwnerPrincipal: "local-admin",
+			Status:         "open",
+			Participants:   []*vraxterv1.SessionParticipant{{Principal: "ops-2", AccessLevel: "collaborator"}},
+		},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) ConverseStream(req *vraxterv1.ConverseRequest, stream vraxterv1.SessionService_ConverseStreamServer) error {
+	if f.converseErr != nil {
+		return f.converseErr
+	}
+	plan := &vraxterv1.ExecutionPlan{
+		PlanId:    "plan-vrx-01",
+		SessionId: "sess-001",
+		PlanHash:  "sha256:9e146f95ead38c72",
+		Summary:   "Read-only TLS compliance audit",
+		Status:    "pending",
+		Steps: []*vraxterv1.PlannedStep{
+			{StepIndex: 1, Kind: "wasm_skill", Target: "tls-cert-audit", SpecialistId: "compliance", RequiresHitl: false, Rationale: "Probe TLS 1.3 handshake"},
+			{StepIndex: 2, Kind: "wasm_skill", Target: "tls-cert-audit", SpecialistId: "auditor", RequiresHitl: true, Rationale: "Seal evidence artifact"},
+		},
+	}
+	if req.GetPlanMode() == "plan_first" {
+		_ = stream.Send(&vraxterv1.ConverseProgressEvent{
+			SessionId: "sess-001",
+			Stage:     "awaiting_plan_approval",
+			Detail:    "PlanGate awaiting operator signature",
+			Plan:      plan,
+		})
+		return stream.Send(&vraxterv1.ConverseProgressEvent{
+			SessionId: "sess-001",
+			Stage:     "completed",
+			FinalResponse: &vraxterv1.ConverseResponse{
+				SessionId: "sess-001",
+				Plan:      plan,
+			},
+		})
+	}
+	_ = stream.Send(&vraxterv1.ConverseProgressEvent{
+		SessionId:  "sess-001",
+		Stage:      "step_started",
+		StepIndex:  1,
+		TotalSteps: 1,
+		Target:     "tls-cert-audit",
+		Detail:     "executing WASM skill",
+	})
+	return stream.Send(&vraxterv1.ConverseProgressEvent{
+		SessionId: "sess-001",
+		Stage:     "completed",
+		FinalResponse: &vraxterv1.ConverseResponse{
+			SessionId:        "sess-001",
+			AssistantMessage: "## Audit Complete\n\nAll endpoints verified:\n\n```json\n{\"status\": \"PASS\", \"days\": 90}\n```",
+			ExecutedActions: []*vraxterv1.ActionResult{
+				{Status: "succeeded", FuelConsumed: 4200000, PeakMemoryBytes: 3145728},
+			},
+		},
+	})
+}
+
+func (f *fakeWorkstationServer) ResolvePlan(req *vraxterv1.ResolvePlanRequest, stream vraxterv1.SessionService_ResolvePlanServer) error {
+	return stream.Send(&vraxterv1.ConverseProgressEvent{
+		SessionId: req.GetSessionId(),
+		Stage:     "completed",
+		FinalResponse: &vraxterv1.ConverseResponse{
+			SessionId:        req.GetSessionId(),
+			AssistantMessage: "ExecutionPlan resolved cleanly.",
+		},
+	})
+}
+
+func newFakeClient(t *testing.T, srvImpl *fakeWorkstationServer) *rpc.Client {
 	t.Helper()
 	lis := bufconn.Listen(1 << 20)
-	srv := grpc.NewServer()
-	vraxterv1.RegisterConfigServiceServer(srv, stubConfigServer{})
-	go func() { _ = srv.Serve(lis) }()
+	gs := grpc.NewServer()
+	vraxterv1.RegisterConfigServiceServer(gs, srvImpl)
+	vraxterv1.RegisterEventServiceServer(gs, srvImpl)
+	vraxterv1.RegisterApprovalServiceServer(gs, srvImpl)
+	vraxterv1.RegisterSkillServiceServer(gs, srvImpl)
+	vraxterv1.RegisterAuditServiceServer(gs, srvImpl)
+	vraxterv1.RegisterSessionServiceServer(gs, srvImpl)
+	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {
-		srv.Stop()
+		gs.Stop()
 		_ = lis.Close()
 	})
 
@@ -68,65 +260,522 @@ func newTestClient(t *testing.T) *rpc.Client {
 	return cli
 }
 
-func TestOptionsNormalize(t *testing.T) {
+func TestOptionsNormalizeAndDefaults(t *testing.T) {
 	t.Parallel()
-	if _, err := (tui.Options{}).Normalize(); err == nil {
+	if _, err := (Options{}).Normalize(); err == nil {
 		t.Fatal("expected error when both Client and Endpoint are empty")
 	}
-	norm, err := (tui.Options{
-		Transport: rpc.Config{Endpoint: "unix:///run/vraxter.sock"},
-		Scope:     rpc.Scope{TenantID: "acme", VerticalID: "vraxter-sentinel"},
+	norm, err := (Options{
+		Transport:    rpc.Config{Endpoint: "unix:///run/vraxter.sock"},
+		Scope:        rpc.Scope{TenantID: "acme", VerticalID: "vraxter-sentinel"},
+		OperatorName: "Diego",
 	}).Normalize()
 	if err != nil {
 		t.Fatalf("Normalize failed: %v", err)
 	}
-	if norm.RefreshInterval != tui.DefaultRefreshInterval {
-		t.Fatalf("expected default refresh interval, got %v", norm.RefreshInterval)
+	if norm.RefreshInterval != DefaultRefreshInterval || norm.OperatorName != "Diego" || norm.Scope.TenantID != "acme" {
+		t.Fatalf("unexpected normalized options: %+v", norm)
 	}
-	if norm.Transport.Scope.TenantID != "acme" || norm.Transport.Scope.VerticalID != "vraxter-sentinel" {
-		t.Fatalf("scope override not merged: %+v", norm.Transport.Scope)
+	if _, err := (Options{Transport: rpc.Config{Endpoint: "unix:///tmp/a.sock"}, Scope: rpc.Scope{TenantID: "bad\nscope"}}).Normalize(); err == nil {
+		t.Fatal("expected error for control char scope")
+	}
+	if err := Run(context.Background(), Options{}); err == nil {
+		t.Fatal("expected Run with empty options to fail")
 	}
 }
 
-func TestModelSnapshotViewAndQuit(t *testing.T) {
+func stripANSI(s string) string {
+	return sgrPattern.ReplaceAllString(s, "")
+}
+
+func TestSurfacePrimitivesNoBleedAndMarkdownChroma(t *testing.T) {
 	t.Parallel()
-	cli := newTestClient(t)
-	opts := tui.Options{Client: cli, RefreshInterval: time.Second}
-	m := tui.NewModel(context.Background(), cli, opts)
-
-	// Initial loading view
-	v0 := m.View()
-	if !v0.AltScreen || !strings.Contains(v0.Content, "VRAXTER") {
-		t.Fatalf("unexpected initial view: alt=%v content=%q", v0.AltScreen, v0.Content)
+	colored := "\x1b[38;2;244;241;234mHello\x1b[0m \x1b[49mWorld\x1b[38;5;208m! \x1b[7mX\x1b[0;38;2;7;8;10;48;2;247;212;178m "
+	painted := paintSurface(colored, theme.HexInputBg, 32)
+	expectedBg := bgSeq(theme.HexInputBg)
+	if !strings.Contains(painted, "\x1b[0m"+expectedBg) {
+		t.Fatalf("paintSurface failed to re-apply TrueColor background after SGR reset")
+	}
+	if strings.Contains(painted, "\x1b[49m") {
+		t.Fatalf("paintSurface leaked default-bg SGR 49")
+	}
+	if !strings.Contains(painted, "\x1b[7m") {
+		t.Fatalf("paintSurface clobbered reverse-video cursor SGR 7")
+	}
+	if !strings.Contains(painted, "48;2;247;212;178m ") {
+		t.Fatalf("paintSurface clobbered CopperSpecular virtual cursor background")
 	}
 
-	// Resize
-	updated, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	m = updated.(tui.Model)
-
-	// Execute manual refresh command ('r') -> runs GetHealth + GetConfig against bufconn
-	updated, cmd := m.Update(tea.KeyPressMsg{Code: 'r', Text: "r"})
-	m = updated.(tui.Model)
-	if cmd == nil {
-		t.Fatal("expected refresh command on 'r'")
+	box := solidBox("line1\nline2", theme.HexTitaniumDark, theme.HexCopperLineStrong, 32, 1)
+	if !strings.Contains(box, "╭") || !strings.Contains(box, "╰") {
+		t.Fatalf("solidBox missing rounded borders")
 	}
-	msg := cmd()
-	updated, _ = m.Update(msg)
-	m = updated.(tui.Model)
+	acc := leftAccent("row1\nrow2", theme.HexVraxterBlockBg, theme.HexCopperSpecular, 28)
+	if !strings.Contains(acc, "┃") {
+		t.Fatalf("leftAccent missing vertical accent rail")
+	}
+	if bar := quotaBar(0.5, 4); lipgloss.Width(bar) != 4 || bar != "▰▰▱▱" {
+		t.Fatalf("quotaBar(0.5, 4) = %q (width=%d)", bar, lipgloss.Width(bar))
+	}
+	if bar0 := quotaBar(0, 4); bar0 != "▱▱▱▱" {
+		t.Fatalf("quotaBar(0) = %q", bar0)
+	}
+	if bar1 := quotaBar(1, 4); bar1 != "▰▰▰▰" {
+		t.Fatalf("quotaBar(1) = %q", bar1)
+	}
+	if sb := renderScrollbar(5, 0.5, 50, 10); len(strings.Split(sb, "\n")) != 5 {
+		t.Fatalf("renderScrollbar expected 5 rows")
+	}
+	if sbFlat := renderScrollbar(4, 0, 4, 10); len(strings.Split(sbFlat, "\n")) != 4 {
+		t.Fatalf("flat renderScrollbar expected 4 rows")
+	}
 
-	v1 := m.View()
-	for _, want := range []string{"RUNNING", "AIRGAP", "VERIFIED (7 entries)", "closed", "20 bytes"} {
-		if !strings.Contains(v1.Content, want) {
-			t.Errorf("expected view to contain %q, got:\n%s", want, v1.Content)
+	md := "# Compliance Report\n\nChecked `tls-cert-audit`.\n\n```go\npackage main\nfunc main() { _ = 42 }\n```\n"
+	rendered := stripANSI(renderMarkdown(md, 64))
+	for _, want := range []string{"Compliance Report", "GO", "CHROMA // VRAXTER", "package"} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("renderMarkdown missing %q in:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestWorkstationProportionsHeroInspectorAndAutocomplete(t *testing.T) {
+	t.Parallel()
+	srv := &fakeWorkstationServer{auditValid: true}
+	cli := newFakeClient(t, srv)
+
+	m := NewModel(context.Background(), cli, Options{
+		Client:       cli,
+		OperatorName: "Diego",
+	})
+	_ = m.Init()
+
+	// Resize wide terminal (Hero visible)
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 38})
+	m = u.(Model)
+	if !m.showHero() {
+		t.Fatal("expected Hero visible on tall terminal (38 rows)")
+	}
+
+	// Execute real snapshot RPC against bufconn server
+	snapMsg := fetchSnapshotCmd(context.Background(), cli)()
+	u, _ = m.Update(snapMsg)
+	m = u.(Model)
+
+	v := m.View()
+	plain := stripANSI(v.Content)
+	if !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion || v.WindowTitle != "Vraxter Workstation // v1.0" {
+		t.Fatalf("unexpected tea.View config: alt=%v mouse=%v title=%q", v.AltScreen, v.MouseMode, v.WindowTitle)
+	}
+	for _, want := range []string{"VRAXTER WORKSTATION", "AIRGAP: STRICT", "Welcome back, Diego!", "Ledger: #21", "Sovereign Execution-Trust Kernel"} {
+		if !strings.Contains(plain, want) {
+			t.Errorf("initial View missing %q", want)
 		}
 	}
 
-	// Clean quit on 'q'
-	_, quitCmd := m.Update(tea.KeyPressMsg{Code: 'q', Text: "q"})
+	// Compact terminal auto-collapses Hero
+	u, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 22})
+	m = u.(Model)
+	if m.showHero() {
+		t.Fatal("expected Hero auto-collapsed on compact height 22")
+	}
+	// Ctrl+H explicitly pins Hero back open, then restore tall height for Inspector layout checks
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'h', Mod: tea.ModCtrl})
+	m = u.(Model)
+	if !m.showHero() {
+		t.Fatal("expected Ctrl+H to reopen Hero")
+	}
+	u, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 44})
+	m = u.(Model)
+
+	// Toggle Inspector with Ctrl+B and verify ~35% right pane proportion
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'b', Mod: tea.ModCtrl})
+	m = u.(Model)
+	leftW, rightW := m.paneWidths(120)
+	if !m.inspectorOpen || rightW < 40 || rightW > 45 || leftW+rightW+1 != 120 {
+		t.Fatalf("unexpected inspector split for width 120: left=%d right=%d", leftW, rightW)
+	}
+
+	// Switch tabs via keys 1, 2, 3, Tab and mouse click
+	for _, k := range []tea.KeyPressMsg{
+		{Code: '2', Text: "2"},
+		{Code: '3', Text: "3"},
+		{Code: '1', Text: "1"},
+		{Code: tea.KeyTab},
+	} {
+		u, _ = m.Update(k)
+		m = u.(Model)
+	}
+	vRoom := stripANSI(m.View().Content)
+	if !strings.Contains(vRoom, "COLLABORATIVE ROOM") || !strings.Contains(vRoom, "local-admin") {
+		t.Errorf("ROOM tab missing expected participant/RBAC details:\n%s", vRoom)
+	}
+	// Mouse click on 3rd tab (SYS & QUOTA), then 1st & 2nd tabs
+	u, _ = m.Update(tea.MouseClickMsg{X: leftW + 2, Y: 5, Button: tea.MouseLeft})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseClickMsg{X: leftW + rightW/2, Y: 5, Button: tea.MouseLeft})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseClickMsg{X: leftW + rightW - 2, Y: 5, Button: tea.MouseLeft})
+	m = u.(Model)
+	if m.inspectorTab != tabSysQuota || !strings.Contains(stripANSI(m.View().Content), "TOKEN WINDOW BUDGET") {
+		t.Errorf("mouse click did not focus SYS & QUOTA tab (tab=%v)", m.inspectorTab)
+	}
+	// Esc returns focus from Inspector to Composer, Tab returns to Inspector
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = u.(Model)
+	if m.focus != focusComposer {
+		t.Fatalf("expected Esc to return focus to composer, got %s", m.focus)
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = u.(Model)
+	if m.focus != focusInspector {
+		t.Fatalf("expected Tab to focus open inspector, got %s", m.focus)
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = u.(Model)
+
+	// Autocomplete for / and @
+	if got := filterAutocomplete("/pl"); len(got) != 1 || got[0].Token != "/plan" {
+		t.Fatalf("filterAutocomplete(/pl) = %+v", got)
+	}
+	if got := filterAutocomplete("check @comp"); len(got) != 1 || got[0].Token != "@compliance" {
+		t.Fatalf("filterAutocomplete(@comp) = %+v", got)
+	}
+	if applied := applyAutocomplete("check @comp", autocompleteItem{Insert: "@compliance "}); applied != "check @compliance " {
+		t.Fatalf("applyAutocomplete = %q", applied)
+	}
+
+	// Simulate typing '/' in composer -> triggers Autocomplete Overlay in View
+	m.composer.SetValue("/")
+	m.acItems = filterAutocomplete("/")
+	acView := stripANSI(m.View().Content)
+	if !strings.Contains(acView, "AUTOCOMPLETE OVERLAY") || !strings.Contains(acView, "[SELECTED ENTER]") {
+		t.Errorf("expected Autocomplete Overlay to render with [SELECTED ENTER]")
+	}
+	// Down, Up, Tab, Enter on /help, and Esc autocomplete keys
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyUp})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(Model)
+	if len(m.entries) == 0 {
+		t.Fatalf("expected Enter on /help autocomplete to dispatch /help")
+	}
+	m.composer.SetValue("/p")
+	m.acItems = filterAutocomplete("/p")
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = u.(Model)
+	if len(m.acItems) != 0 {
+		t.Fatalf("expected Esc to dismiss autocomplete")
+	}
+}
+
+func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
+	t.Parallel()
+	srv := &fakeWorkstationServer{
+		auditValid: true,
+		pendingTickets: []*vraxterv1.ApprovalTicket{{
+			ApprovalId:  "apr-99",
+			Nonce:       "nonce-xyz",
+			ActionHash:  "sha256:abcdef123456",
+			RequestedBy: "operator-1",
+			Proposal:    &vraxterv1.ActionProposal{Target: "tls-cert-audit", Rationale: "HITL policy check"},
+		}},
+	}
+	cli := newFakeClient(t, srv)
+	m := NewModel(context.Background(), cli, Options{Client: cli, OperatorName: "Diego"})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 46})
+	m = u.(Model)
+	// Collapse hero so viewport has plenty of vertical space for cards
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'h', Mod: tea.ModCtrl})
+	m = u.(Model)
+
+	// 1. Snapshot brings in pending ApprovalTicket -> opens HITL Card + Decision Bridge
+	u, _ = m.Update(fetchSnapshotCmd(context.Background(), cli)())
+	m = u.(Model)
+	if m.activeHITL == nil || m.focus != focusDecision {
+		t.Fatalf("expected active HITL ticket from snapshot")
+	}
+	hitlView := stripANSI(m.View().Content)
+	for _, want := range []string{"MANUAL EXECUTION APPROVAL REQUIRED", "AWAITING APPROVAL", "ACCEPT / PROCEED"} {
+		if !strings.Contains(hitlView, want) {
+			t.Errorf("HITL view missing %q", want)
+		}
+	}
+
+	// Navigate right -> left -> mouse click AMEND -> Esc amend -> keyboard AMEND + submit
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyLeft})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseClickMsg{X: 70, Y: m.height - 2, Button: tea.MouseLeft})
+	m = u.(Model)
+	if !m.amending || !strings.Contains(stripANSI(m.View().Content), "▸ FEEDBACK:") {
+		t.Fatalf("expected AMEND feedback sub-input")
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'o', Text: "ok"})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m = u.(Model)
+	u, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m = u.(Model)
+	if cmd == nil {
+		t.Fatal("expected resolveApprovalCmd after submitting amend")
+	}
+	u, _ = m.Update(cmd())
+	m = u.(Model)
+	if m.activeHITL != nil {
+		t.Fatalf("expected activeHITL cleared after resolution")
+	}
+
+	// 2. Native slash commands: /help, /audit, /topo, /new, /session, /clear
+	for _, cmdText := range []string{"/help", "/audit", "/topo edge-gw-01", "/new Incident Room", "/session", "/session sess-001", "/unknown"} {
+		cmd = m.dispatchInput(cmdText)
+		if cmd != nil {
+			u, _ = m.Update(cmd())
+			m = u.(Model)
+		}
+	}
+	if m.blastResult == nil || len(m.blastResult.Nodes) != 2 {
+		t.Fatalf("expected /topo to populate BlastRadiusResult")
+	}
+	topoView := stripANSI(m.View().Content)
+	if !strings.Contains(topoView, "DRIFTED") || !strings.Contains(topoView, "HEALTHY") {
+		t.Errorf("expected TOPO inspector to render HEALTHY and DRIFTED assets")
+	}
+
+	// 3. /plan <task> -> ConverseStream in plan_first -> Strategy Card -> PlanGate Decision Bridge -> Approve via mouse click
+	cmd = m.dispatchInput("/plan audit loopback tls")
+	if cmd == nil || !m.streaming {
+		t.Fatalf("expected streaming ConverseStream on /plan")
+	}
+	drainStream(t, &m, startConverseStreamCmd(context.Background(), cli, &vraxterv1.ConverseRequest{
+		SessionId: "sess-001", Message: "audit loopback tls", PlanMode: "plan_first",
+	}, m.streamID))
+	if m.activeHITL == nil || !m.activeHITL.IsPlan {
+		t.Fatalf("expected pending ExecutionPlan HITL after plan_first stream")
+	}
+	planView := stripANSI(m.View().Content)
+	if !strings.Contains(planView, ".VRX IMPLEMENTATION STRATEGY") {
+		t.Errorf("expected .VRX Strategy Card in view:\n%s", planView)
+	}
+
+	// Approve plan via mouse click on ACCEPT button -> runs ResolvePlan stream
+	u, _ = m.Update(tea.MouseClickMsg{X: 10, Y: m.height - 2, Button: tea.MouseLeft})
+	m = u.(Model)
+	drainStream(t, &m, startResolvePlanCmd(context.Background(), cli, "sess-001", "plan-vrx-01", true, m.streamID))
+	if m.streaming || m.activeHITL != nil {
+		t.Fatalf("expected plan stream to finish cleanly")
+	}
+
+	// 4. Standard prompt -> Pre-Flight WASM split card + Markdown + Forensic Receipt
+	_ = m.dispatchInput("check tls certs")
+	drainStream(t, &m, startConverseStreamCmd(context.Background(), cli, &vraxterv1.ConverseRequest{
+		SessionId: "sess-001", Message: "check tls certs", PlanMode: "auto",
+	}, m.streamID))
+	fullView := stripANSI(m.View().Content)
+	for _, want := range []string{"SANDBOX PRE-FLIGHT", "Ed25519 Signature", "Audit Complete", "Ed25519)"} {
+		if !strings.Contains(fullView, want) {
+			t.Errorf("expected post-converse view to contain %q in:\n%s", want, fullView)
+		}
+	}
+
+	// 5. InspectSkill RPC + Telemetry stream + spring animations + mouse wheel + PgUp/PgDn + Shift+Enter newline + refreshTick + /clear + /quit
+	u, _ = m.Update(inspectSkillCmd(context.Background(), cli, "tls-cert-audit")())
+	m = u.(Model)
+	telReady := startTelemetryCmd(context.Background(), cli)().(telemetryStreamReadyMsg)
+	u, telNext := m.Update(telReady)
+	m = u.(Model)
+	u, _ = m.Update(telNext())
+	m = u.(Model)
+	if m.metrics.TokensUsed != 8400 || m.metrics.FastQueueDepth != 4 {
+		t.Fatalf("telemetry details not applied: %+v", m.metrics)
+	}
+	u, _ = m.Update(refreshTickMsg(time.Now()))
+	m = u.(Model)
+	u, _ = m.Update(animTickMsg(time.Now()))
+	m = u.(Model)
+	u, _ = m.Update(spinner.TickMsg{})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelUp})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseWheelMsg{Button: tea.MouseWheelDown})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgUp})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyPgDown})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'j', Mod: tea.ModCtrl})
+	m = u.(Model)
+	if m.composer.LineCount() < 2 {
+		t.Fatalf("expected Ctrl+J to insert newline and grow composer")
+	}
+
+	// Clear & Quit via /quit and Ctrl+C
+	_ = m.dispatchInput("/clear")
+	if len(m.entries) != 0 {
+		t.Fatalf("expected /clear to empty entries")
+	}
+	_, ctrlCCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	if ctrlCCmd == nil {
+		t.Fatal("expected tea.Quit on Ctrl+C")
+	}
+	quitCmd := m.dispatchInput("/quit")
 	if quitCmd == nil {
-		t.Fatal("expected tea.Quit command on 'q'")
+		t.Fatal("expected tea.Quit on /quit")
 	}
 	if _, ok := quitCmd().(tea.QuitMsg); !ok {
-		t.Fatalf("expected tea.QuitMsg on 'q'")
+		t.Fatalf("expected tea.QuitMsg on /quit")
+	}
+}
+
+func TestNegativePathsAndErrorSurfaces(t *testing.T) {
+	t.Parallel()
+	srv := &fakeWorkstationServer{
+		auditValid:  false,
+		converseErr: status.Error(codes.PermissionDenied, "policy denied"),
+		blastErr:    status.Error(codes.NotFound, "no topology"),
+	}
+	cli := newFakeClient(t, srv)
+	m := NewModel(context.Background(), cli, Options{Client: cli})
+
+	// Nil client commands return graceful errors
+	if msg := fetchSnapshotCmd(context.Background(), nil)().(snapshotMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client snapshot expected ErrUnavailable")
+	}
+	if msg := verifyAuditCmd(context.Background(), nil)().(auditVerifiedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client verifyAudit expected ErrUnavailable")
+	}
+	if msg := queryBlastRadiusCmd(context.Background(), nil, "n1", 2)().(blastRadiusMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client blast expected ErrUnavailable")
+	}
+	if msg := createSessionCmd(context.Background(), nil, "x")().(sessionLoadedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client createSession expected ErrUnavailable")
+	}
+	if msg := loadSessionCmd(context.Background(), nil, "x")().(sessionLoadedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client loadSession expected ErrUnavailable")
+	}
+	if msg := resolveApprovalCmd(context.Background(), nil, "a", "n", "approve", "")().(approvalResolvedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client resolveApproval expected ErrUnavailable")
+	}
+	if msg := inspectSkillCmd(context.Background(), nil, "s")().(skillInspectedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client inspectSkill expected ErrUnavailable")
+	}
+
+	// Render specialist block + notice severities + error paths
+	m.appendEntry(feedEntry{
+		Kind:      entrySpecialist,
+		Author:    "sentinel",
+		Timestamp: time.Now(),
+		Body:      "Found drifted edge node.",
+		Receipt:   &forensicReceipt{Tokens: 120, LatencyMS: 45, Skills: 1, LedgerSeq: 9},
+	})
+	m.handleBlastRadius(blastRadiusMsg{err: rpc.ErrNotFound})
+	m.handleAuditVerified(auditVerifiedMsg{err: rpc.ErrPermissionDenied})
+	m.handleSessionLoaded(sessionLoadedMsg{err: rpc.ErrNotFound})
+	m.handleApprovalResolved(approvalResolvedMsg{err: rpc.ErrFailedPrecondition})
+	m.handleSkillInspected(skillInspectedMsg{skill: &vraxterv1.SkillInfo{Name: "tls-cert-audit", Version: "1.0.0", TrustTier: "corporate", WasmSha256: "abc123"}})
+	m.inspectorOpen = true
+	m.inspectorTab = tabTopo
+	if !strings.Contains(m.View().Content, "Blast-radius query unavailable") {
+		t.Errorf("expected blast radius error state in TOPO tab")
+	}
+	// /approve with no active HITL produces warning notice
+	_ = m.dispatchInput("/approve")
+	_ = m.dispatchInput("/plan")
+	// Formatters edge coverage
+	if formatTransportLabel(nil) != "DISCONNECTED" {
+		t.Errorf("expected DISCONNECTED for nil client")
+	}
+	if formatBytes(2<<20) != "2.00 MiB" || formatBytes(4<<10) != "4.0 KiB" || formatBytes(99) != "99 B" {
+		t.Errorf("unexpected formatBytes output")
+	}
+	if _, fg, _ := isolationBadge("LOCAL_LAN"); fg != theme.HexSapphireBright {
+		t.Errorf("expected sapphire for LOCAL_LAN")
+	}
+	if _, fg, _ := isolationBadge("HYBRID"); fg != theme.HexLedAmber {
+		t.Errorf("expected amber for HYBRID")
+	}
+}
+
+func TestComposerTypingVirtualCursorAndZeroBrokenGlyphs(t *testing.T) {
+	t.Parallel()
+	srv := &fakeWorkstationServer{auditValid: true}
+	cli := newFakeClient(t, srv)
+
+	m := NewModel(context.Background(), cli, Options{Client: cli, OperatorName: "Diego"})
+	if !m.composer.Focused() {
+		t.Fatal("composer must be focused immediately from NewModel")
+	}
+	if !m.composer.VirtualCursor() {
+		t.Fatal("composer must enable virtual cursor")
+	}
+
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 38})
+	m = u.(Model)
+	u, _ = m.Update(fetchSnapshotCmd(context.Background(), cli)())
+	m = u.(Model)
+
+	// Send real keystrokes "hello" one rune at a time through Model.Update
+	for _, r := range "hello" {
+		u, _ = m.Update(tea.KeyPressMsg{Code: r, Text: string(r)})
+		m = u.(Model)
+	}
+	if got := m.composer.Value(); got != "hello" {
+		t.Fatalf("composer.Value() = %q, want %q", got, "hello")
+	}
+
+	rawView := m.View().Content
+	plainView := stripANSI(rawView)
+
+	// Verify typed text, empty-viewport Telemetry Quick Launch card, and geometric XX sigil
+	for _, want := range []string{
+		"hello",
+		"▸ ",
+		`\    /\    /`,
+		"// WORKSTATION TELEMETRY & QUICK LAUNCH",
+		"KERNEL STATE",
+		"OPERATIVE COMMANDS",
+		"Shift+ENTER NEWLINE",
+	} {
+		if !strings.Contains(plainView, want) {
+			t.Errorf("View missing expected content %q", want)
+		}
+	}
+
+	// Verify visible CopperSpecular (#F7D4B2) on Void (#07080A) virtual cursor block is present
+	hasCursor := strings.Contains(rawView, bgSeq(theme.HexCopperSpecular)) &&
+		strings.Contains(rawView, fgSeq(theme.HexVoid))
+	if !hasCursor {
+		t.Errorf("View missing visible CopperSpecular/Void virtual cursor ANSI sequence; composer view=%q", m.composer.View())
+	}
+
+	// Strictly zero broken Windows Terminal glyphs (❯, ↵, or any Braille U+2800..U+28FF)
+	for _, r := range plainView {
+		if r == '❯' || r == '↵' || (r >= 0x2800 && r <= 0x28FF) {
+			t.Errorf("View contains forbidden Windows-broken glyph %q (U+%04X)", r, r)
+		}
+	}
+}
+
+func drainStream(t *testing.T, m *Model, startCmd tea.Cmd) {
+	t.Helper()
+	msg := startCmd()
+	u, next := m.Update(msg)
+	*m = u.(Model)
+	for steps := 0; steps < 20 && next != nil; steps++ {
+		sub := next()
+		u, next = m.Update(sub)
+		*m = u.(Model)
+		if _, done := sub.(converseDoneMsg); done {
+			break
+		}
 	}
 }

@@ -1,9 +1,10 @@
 // Package tui provides the embeddable Bubble Tea v2 + Lip Gloss v2 terminal
-// operator console for Vraxter Core.
+// operator workstation for Vraxter Core.
 package tui
 
 import (
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -23,8 +24,11 @@ type Options struct {
 	// Scope optionally overrides Transport.Scope when TenantID or VerticalID is set.
 	Scope rpc.Scope
 
-	// RefreshInterval sets how often health and config snapshots refresh.
+	// RefreshInterval sets how often health, config, and approval snapshots refresh.
 	RefreshInterval time.Duration
+
+	// OperatorName sets the display identity shown in the collapsible Hero card.
+	OperatorName string
 
 	// Client optionally supplies an already-connected *rpc.Client. When set,
 	// tui.Run uses it directly without closing it on exit.
@@ -53,8 +57,22 @@ func (o Options) Normalize() (Options, error) {
 	if out.RefreshInterval <= 0 {
 		out.RefreshInterval = DefaultRefreshInterval
 	}
+	if strings.TrimSpace(out.OperatorName) == "" {
+		out.OperatorName = detectOperatorName()
+	} else {
+		out.OperatorName = strings.TrimSpace(out.OperatorName)
+	}
 	if out.Client == nil && strings.TrimSpace(out.Transport.Endpoint) == "" {
 		return Options{}, fmt.Errorf("tui: either Client or Transport.Endpoint is required")
 	}
 	return out, nil
+}
+
+func detectOperatorName() string {
+	for _, env := range []string{"VRAXTER_OPERATOR", "USER", "USERNAME"} {
+		if v := strings.TrimSpace(os.Getenv(env)); v != "" {
+			return v
+		}
+	}
+	return "Operator"
 }
