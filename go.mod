@@ -11,7 +11,7 @@ require (
 	github.com/atotto/clipboard v0.1.4
 	github.com/charmbracelet/harmonica v0.2.0
 	github.com/charmbracelet/x/ansi v0.12.0
-	github.com/vraxter/core v0.0.0
+	github.com/vraxter/core v1.0.0
 	google.golang.org/grpc v1.85.0
 )
 
@@ -42,5 +42,3 @@ require (
 	google.golang.org/genproto/googleapis/rpc v0.0.0-20260817212433-ac3dfec99bb1 // indirect
 	google.golang.org/protobuf v1.36.12 // indirect
 )
-
-replace github.com/vraxter/core => ../vraxter-core

@@ -13,39 +13,34 @@ jobs:
     name: Vet, Race Tests, Coverage, Cross-Build & Guardrails
     runs-on: ubuntu-latest
     env:
-      HAS_CORE_TOKEN: ${{ secrets.VRAXTER_CORE_TOKEN != '' }}
+      GOPRIVATE: github.com/vraxter/*
     steps:
       - name: Checkout vraxter/ui
         uses: actions/checkout@v4
-        with:
-          path: ui
 
-      - name: Checkout sibling vraxter/core (private repo replace => ../vraxter-core)
-        if: ${{ env.HAS_CORE_TOKEN == 'true' }}
-        uses: actions/checkout@v4
-        with:
-          repository: vraxter/core
-          ref: main
-          token: ${{ secrets.VRAXTER_CORE_TOKEN }}
-          path: vraxter-core
-
-      - name: Verify sibling vraxter-core availability
-        if: ${{ env.HAS_CORE_TOKEN != 'true' }}
+      - name: Configure private module auth for github.com/vraxter/*
+        if: ${{ secrets.VRAXTER_CORE_TOKEN != '' }}
+        env:
+          CORE_TOKEN: ${{ secrets.VRAXTER_CORE_TOKEN }}
         run: |
-          if [ ! -d vraxter-core ]; then
-            echo "::error::Missing ../vraxter-core checkout. Because vraxter/core is private and go.mod uses 'replace github.com/vraxter/core => ../vraxter-core', add a repository secret VRAXTER_CORE_TOKEN (read-only Contents scope on vraxter/core) or publish vraxter/core and drop the local replace directive."
-            exit 1
-          fi
+          set -euo pipefail
+          git config --global url."https://x-access-token:${CORE_TOKEN}@github.com/vraxter/".insteadOf "https://github.com/vraxter/"
 
       - name: Setup Go
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
           cache: true
-          cache-dependency-path: ui/go.sum
+
+      - name: Verify Zero Local Replace Directives in go.mod
+        run: |
+          set -euo pipefail
+          if grep -Eq '^\s*replace\b' go.mod; then
+            echo "ERROR: local replace directive found in go.mod; pin released module versions instead."
+            exit 1
+          fi
 
       - name: Vet & Race Tests with Coverage (>= 85% in rpc/, theme/, and tui/)
-        working-directory: ui
         run: |
           set -euo pipefail
           CGO_ENABLED=0 go vet ./...
@@ -60,7 +55,6 @@ jobs:
           done
 
       - name: Cross-Compile cmd/vraxter-ui (CGO_ENABLED=0)
-        working-directory: ui
         run: |
           set -euo pipefail
           TMPDIR="$(mktemp -d)"
@@ -73,7 +67,6 @@ jobs:
           done
 
       - name: Architectural Guardrails (<= 350 LOC, Zero Core internal/* Imports, Zero Secrets)
-        working-directory: ui
         run: |
           set -euo pipefail
 
