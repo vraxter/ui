@@ -44,13 +44,13 @@ jobs:
           cache: true
           cache-dependency-path: ui/go.sum
 
-      - name: Vet & Race Tests with Coverage (>= 85% in rpc/ and theme/)
+      - name: Vet & Race Tests with Coverage (>= 85% in rpc/, theme/, and tui/)
         working-directory: ui
         run: |
           set -euo pipefail
           CGO_ENABLED=0 go vet ./...
           go test -race -count=1 ./...
-          for pkg in ./theme ./rpc; do
+          for pkg in ./theme ./rpc ./tui; do
             echo "=== Coverage check: ${pkg} ==="
             go test -race -coverprofile=coverage.out -count=1 "${pkg}"
             go tool cover -func=coverage.out | tail -n 1

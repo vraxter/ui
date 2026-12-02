@@ -12,8 +12,8 @@ import (
 )
 
 // Run connects to vraxterd (unless opts.Client is already provided), registers
-// the Vraxter Chroma syntax theme, and executes the Bubble Tea v2 operator console.
-// This is the primary embedding entrypoint for `vraxter tui`.
+// Vraxter's first-party Chroma syntax theme, and executes the Bubble Tea v2
+// operator workstation. This is the primary embedding entrypoint for `vraxter tui`.
 func Run(ctx context.Context, opts Options) error {
 	if ctx == nil {
 		ctx = context.Background()
