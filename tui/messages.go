@@ -205,5 +205,26 @@ type skillInspectedMsg struct {
 	err   error
 }
 
+type skillsListedMsg struct {
+	skills []*vraxterv1.SkillInfo
+	err    error
+}
+
+type playbooksSearchedMsg struct {
+	query     string
+	playbooks []*vraxterv1.Playbook
+	err       error
+}
+
+type playbookSavedMsg struct {
+	playbook *vraxterv1.Playbook
+	err      error
+}
+
+type auditQueriedMsg struct {
+	entries []*vraxterv1.AuditEntry
+	err     error
+}
+
 type refreshTickMsg time.Time
 type animTickMsg time.Time

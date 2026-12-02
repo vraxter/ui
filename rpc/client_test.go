@@ -8,7 +8,6 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
-	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"math/big"
@@ -39,10 +38,12 @@ type fakeDaemon struct {
 	vraxterv1.UnimplementedSkillServiceServer
 	vraxterv1.UnimplementedAuditServiceServer
 	vraxterv1.UnimplementedSessionServiceServer
+	vraxterv1.UnimplementedTopologyServiceServer
+	vraxterv1.UnimplementedPlaybookServiceServer
 
 	mu              sync.Mutex
 	seenMetadata    []metadata.MD
-	ingestMode      string
+	topoErr         error
 	telemetryCalls  atomic.Int32
 	telemetryFail   codes.Code
 	telemetryFlaky  bool
@@ -91,39 +92,75 @@ func (f *fakeDaemon) UpdateConfig(ctx context.Context, req *vraxterv1.UpdateConf
 
 func (f *fakeDaemon) IngestEvent(ctx context.Context, req *vraxterv1.IngestEventRequest) (*vraxterv1.IngestEventResponse, error) {
 	f.recordMD(ctx)
-	switch f.ingestMode {
-	case "empty":
-		return &vraxterv1.IngestEventResponse{EventId: "ev-empty", Accepted: true}, nil
-	case "failed":
-		return &vraxterv1.IngestEventResponse{
-			EventId:  "ev-fail",
-			Accepted: true,
-			Results: []*vraxterv1.ActionResult{
-				{Status: "failed", ErrorCode: "ERR_TOPOLOGY", ErrorMessage: "-----BEGIN PRIVATE KEY----- leaked"},
-			},
-		}, nil
-	case "badjson":
-		return &vraxterv1.IngestEventResponse{
-			EventId:  "ev-bad",
-			Accepted: true,
-			Results:  []*vraxterv1.ActionResult{{Status: "ok", OutputJson: []byte("{bad")}},
-		}, nil
-	}
-	blast := rpc.BlastRadiusResult{
-		RootNodeID: "gw-01",
-		MaxDepth:   2,
-		Nodes: []rpc.AssetNode{
-			{ID: "gw-01", Kind: "gateway", Name: "edge-gw-01", Public: true},
-			{ID: "db-01", Kind: "database", Name: "ledger-db", Drifted: true},
-		},
-		Edges:       []rpc.AssetEdge{{SourceID: "gw-01", TargetID: "db-01", Relation: "routes_to"}},
-		DepthByNode: map[string]int{"gw-01": 0, "db-01": 1},
-	}
-	raw, _ := json.Marshal(blast)
 	return &vraxterv1.IngestEventResponse{
 		EventId:  "ev-1",
 		Accepted: true,
-		Results:  []*vraxterv1.ActionResult{{ProposalId: "p-1", Status: "succeeded", OutputJson: raw}},
+		Results:  []*vraxterv1.ActionResult{{ProposalId: "p-1", Status: "succeeded", OutputJson: []byte(`{"ok":true}`)}},
+	}, nil
+}
+
+func (f *fakeDaemon) ListSkills(ctx context.Context, req *vraxterv1.ListSkillsRequest) (*vraxterv1.ListSkillsResponse, error) {
+	f.recordMD(ctx)
+	return &vraxterv1.ListSkillsResponse{
+		Skills: []*vraxterv1.SkillInfo{{Name: "tls-cert-audit", Version: "1.0.0", TrustTier: "corporate", WasmSha256: "abc123"}},
+	}, nil
+}
+
+func (f *fakeDaemon) UpsertSnapshot(ctx context.Context, req *vraxterv1.UpsertSnapshotRequest) (*vraxterv1.UpsertSnapshotResponse, error) {
+	f.recordMD(ctx)
+	if f.topoErr != nil {
+		return nil, f.topoErr
+	}
+	return &vraxterv1.UpsertSnapshotResponse{
+		Delta: &vraxterv1.DriftDelta{TenantId: req.GetTenantId(), VerticalId: req.GetVerticalId(), Added: req.GetNodes()},
+	}, nil
+}
+
+func (f *fakeDaemon) QueryBlastRadius(ctx context.Context, req *vraxterv1.QueryBlastRadiusRequest) (*vraxterv1.QueryBlastRadiusResponse, error) {
+	f.recordMD(ctx)
+	if f.topoErr != nil {
+		return nil, f.topoErr
+	}
+	return &vraxterv1.QueryBlastRadiusResponse{
+		RootNodeId: req.GetRootNodeId(),
+		MaxDepth:   req.GetMaxDepth(),
+		Nodes: []*vraxterv1.AssetNode{
+			{NodeId: "gw-01", Kind: "gateway", AttributesJson: []byte(`{"name":"edge-gw-01"}`), ExposedPublic: true},
+			{NodeId: "db-01", Kind: "database", AttributesJson: []byte(`{"name":"ledger-db"}`), Drifted: true},
+		},
+		Edges:       []*vraxterv1.AssetEdge{{SrcNodeId: "gw-01", Relation: "routes_to", DstNodeId: "db-01"}},
+		DepthByNode: map[string]int32{"gw-01": 0, "db-01": 1},
+	}, nil
+}
+
+func (f *fakeDaemon) GetNode(ctx context.Context, req *vraxterv1.GetNodeRequest) (*vraxterv1.GetNodeResponse, error) {
+	f.recordMD(ctx)
+	if f.topoErr != nil {
+		return nil, f.topoErr
+	}
+	return &vraxterv1.GetNodeResponse{
+		Node: &vraxterv1.AssetNode{NodeId: req.GetNodeId(), Kind: "gateway", ExposedPublic: true},
+	}, nil
+}
+
+func (f *fakeDaemon) SavePlaybook(ctx context.Context, req *vraxterv1.SavePlaybookRequest) (*vraxterv1.SavePlaybookResponse, error) {
+	f.recordMD(ctx)
+	return &vraxterv1.SavePlaybookResponse{
+		Playbook: &vraxterv1.Playbook{PlaybookId: "pb-1", Title: req.GetTitle(), Tags: req.GetTags(), Resolution: req.GetResolution()},
+	}, nil
+}
+
+func (f *fakeDaemon) PromoteSession(ctx context.Context, req *vraxterv1.PromoteSessionRequest) (*vraxterv1.PromoteSessionResponse, error) {
+	f.recordMD(ctx)
+	return &vraxterv1.PromoteSessionResponse{
+		Playbook: &vraxterv1.Playbook{PlaybookId: "pb-2", SourceSessionId: req.GetSessionId(), Title: req.GetTitle()},
+	}, nil
+}
+
+func (f *fakeDaemon) SearchPlaybooks(ctx context.Context, req *vraxterv1.SearchPlaybooksRequest) (*vraxterv1.SearchPlaybooksResponse, error) {
+	f.recordMD(ctx)
+	return &vraxterv1.SearchPlaybooksResponse{
+		Playbooks: []*vraxterv1.Playbook{{PlaybookId: "pb-1", Title: "TLS Rotation", Tags: []string{"tls"}, Resolution: "Rotate leaf cert"}},
 	}, nil
 }
 
@@ -271,6 +308,8 @@ func registerAllServices(srv *grpc.Server, d *fakeDaemon) {
 	vraxterv1.RegisterSkillServiceServer(srv, d)
 	vraxterv1.RegisterAuditServiceServer(srv, d)
 	vraxterv1.RegisterSessionServiceServer(srv, d)
+	vraxterv1.RegisterTopologyServiceServer(srv, d)
+	vraxterv1.RegisterPlaybookServiceServer(srv, d)
 }
 
 func startBufconnServer(t *testing.T, d *fakeDaemon) *rpc.Client {
@@ -362,7 +401,11 @@ func TestAllSixServicesAndScopeMetadata(t *testing.T) {
 		t.Fatalf("empty nonce expected ErrInvalidArgument")
 	}
 
-	// 4. SkillService
+	// 4. SkillService (including ListSkills)
+	skills, err := cli.ListSkills(ctx)
+	if err != nil || len(skills) != 1 || skills[0].GetName() != "tls-cert-audit" {
+		t.Fatalf("ListSkills failed: %v %v", skills, err)
+	}
 	sk, err := cli.InspectSkill(ctx, "tls-cert-audit")
 	if err != nil || sk.GetName() != "tls-cert-audit" {
 		t.Fatalf("InspectSkill failed: %v %v", sk, err)
@@ -436,6 +479,41 @@ func TestAllSixServicesAndScopeMetadata(t *testing.T) {
 		t.Fatalf("empty sessionID ResolvePlan expected ErrInvalidArgument")
 	}
 
+	// 7. TopologyService (UpsertSnapshot & GetNode) & 8. PlaybookService
+	delta, err := cli.UpsertTopologySnapshot(ctx, []*vraxterv1.AssetNode{{NodeId: "gw-01", Kind: "gateway"}}, nil)
+	if err != nil || len(delta.GetAdded()) != 1 {
+		t.Fatalf("UpsertTopologySnapshot failed: %v %v", delta, err)
+	}
+	if _, err := cli.UpsertTopologySnapshot(ctx, nil, nil); !errors.Is(err, rpc.ErrInvalidArgument) {
+		t.Fatalf("empty UpsertTopologySnapshot expected ErrInvalidArgument")
+	}
+	node, err := cli.GetTopologyNode(ctx, "gw-01")
+	if err != nil || node.ID != "gw-01" {
+		t.Fatalf("GetTopologyNode failed: %+v %v", node, err)
+	}
+	if _, err := cli.GetTopologyNode(ctx, ""); !errors.Is(err, rpc.ErrInvalidArgument) {
+		t.Fatalf("empty GetTopologyNode expected ErrInvalidArgument")
+	}
+
+	pb, err := cli.SavePlaybook(ctx, "sess-1", "TLS Rotation", "Rotate leaf cert", []string{"tls"})
+	if err != nil || pb.GetPlaybookId() != "pb-1" {
+		t.Fatalf("SavePlaybook failed: %v %v", pb, err)
+	}
+	if _, err := cli.SavePlaybook(ctx, "", "", "res", nil); !errors.Is(err, rpc.ErrInvalidArgument) {
+		t.Fatalf("empty SavePlaybook title expected ErrInvalidArgument")
+	}
+	prom, err := cli.PromoteSession(ctx, "sess-1", "Promoted TLS", "", []string{"tls"})
+	if err != nil || prom.GetPlaybookId() != "pb-2" {
+		t.Fatalf("PromoteSession failed: %v %v", prom, err)
+	}
+	if _, err := cli.PromoteSession(ctx, "", "t", "", nil); !errors.Is(err, rpc.ErrInvalidArgument) {
+		t.Fatalf("empty PromoteSession expected ErrInvalidArgument")
+	}
+	foundPBs, err := cli.SearchPlaybooks(ctx, "tls", 0)
+	if err != nil || len(foundPBs) != 1 {
+		t.Fatalf("SearchPlaybooks failed: %v %v", foundPBs, err)
+	}
+
 	// Verify x-tenant-id & x-vertical-id were attached to every single recorded RPC.
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -456,20 +534,23 @@ func TestBlastRadiusNegativePathsAndRedaction(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	dEmpty := &fakeDaemon{ingestMode: "empty"}
-	if _, err := startBufconnServer(t, dEmpty).QueryBlastRadius(ctx, "gw-01", 2); !errors.Is(err, rpc.ErrNotFound) {
-		t.Fatalf("empty results expected ErrNotFound, got %v", err)
+	dNotFound := &fakeDaemon{topoErr: status.Error(codes.NotFound, "node missing")}
+	if _, err := startBufconnServer(t, dNotFound).QueryBlastRadius(ctx, "gw-01", 2); !errors.Is(err, rpc.ErrNotFound) {
+		t.Fatalf("NotFound expected ErrNotFound, got %v", err)
 	}
 
-	dFail := &fakeDaemon{ingestMode: "failed"}
+	dFail := &fakeDaemon{topoErr: status.Error(codes.FailedPrecondition, "-----BEGIN PRIVATE KEY----- leaked")}
 	_, err := startBufconnServer(t, dFail).QueryBlastRadius(ctx, "gw-01", 2)
 	if !errors.Is(err, rpc.ErrFailedPrecondition) || strings.Contains(err.Error(), "BEGIN PRIVATE KEY") {
 		t.Fatalf("expected redacted ErrFailedPrecondition, got %v", err)
 	}
 
-	dBad := &fakeDaemon{ingestMode: "badjson"}
-	if _, err := startBufconnServer(t, dBad).QueryBlastRadius(ctx, "gw-01", 2); !errors.Is(err, rpc.ErrInternal) {
-		t.Fatalf("bad JSON expected ErrInternal, got %v", err)
+	dNodeErr := &fakeDaemon{topoErr: status.Error(codes.PermissionDenied, "cross-tenant")}
+	if _, err := startBufconnServer(t, dNodeErr).GetTopologyNode(ctx, "gw-01"); !errors.Is(err, rpc.ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied, got %v", err)
+	}
+	if _, err := startBufconnServer(t, dNodeErr).UpsertTopologySnapshot(ctx, []*vraxterv1.AssetNode{{NodeId: "gw-01"}}, nil); !errors.Is(err, rpc.ErrPermissionDenied) {
+		t.Fatalf("expected ErrPermissionDenied on upsert, got %v", err)
 	}
 }
 

@@ -29,6 +29,8 @@ type fakeWorkstationServer struct {
 	vraxterv1.UnimplementedSkillServiceServer
 	vraxterv1.UnimplementedAuditServiceServer
 	vraxterv1.UnimplementedSessionServiceServer
+	vraxterv1.UnimplementedTopologyServiceServer
+	vraxterv1.UnimplementedPlaybookServiceServer
 
 	pendingTickets []*vraxterv1.ApprovalTicket
 	auditValid     bool
@@ -60,23 +62,62 @@ func (f *fakeWorkstationServer) GetConfig(_ context.Context, req *vraxterv1.GetC
 	}, nil
 }
 
-func (f *fakeWorkstationServer) IngestEvent(_ context.Context, _ *vraxterv1.IngestEventRequest) (*vraxterv1.IngestEventResponse, error) {
+func (f *fakeWorkstationServer) QueryBlastRadius(_ context.Context, req *vraxterv1.QueryBlastRadiusRequest) (*vraxterv1.QueryBlastRadiusResponse, error) {
 	if f.blastErr != nil {
 		return nil, f.blastErr
 	}
-	br := rpc.BlastRadiusResult{
-		RootNodeID: "edge-gw-01",
-		MaxDepth:   3,
-		Nodes: []rpc.AssetNode{
-			{ID: "edge-gw-01", Kind: "gateway", Name: "edge-gw-01", Public: true, Drifted: false},
-			{ID: "db-01", Kind: "postgres", Name: "ledger-db", Drifted: true},
+	return &vraxterv1.QueryBlastRadiusResponse{
+		RootNodeId: req.GetRootNodeId(),
+		MaxDepth:   req.GetMaxDepth(),
+		Nodes: []*vraxterv1.AssetNode{
+			{NodeId: "edge-gw-01", Kind: "gateway", AttributesJson: []byte(`{"name":"edge-gw-01"}`), ExposedPublic: true},
+			{NodeId: "db-01", Kind: "postgres", AttributesJson: []byte(`{"name":"ledger-db"}`), Drifted: true},
 		},
-		Edges:       []rpc.AssetEdge{{SourceID: "edge-gw-01", TargetID: "db-01", Relation: "routes_to"}},
-		DepthByNode: map[string]int{"edge-gw-01": 0, "db-01": 1},
+		Edges:       []*vraxterv1.AssetEdge{{SrcNodeId: "edge-gw-01", Relation: "routes_to", DstNodeId: "db-01"}},
+		DepthByNode: map[string]int32{"edge-gw-01": 0, "db-01": 1},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) ListSkills(_ context.Context, _ *vraxterv1.ListSkillsRequest) (*vraxterv1.ListSkillsResponse, error) {
+	return &vraxterv1.ListSkillsResponse{
+		Skills: []*vraxterv1.SkillInfo{
+			{Name: "tls-cert-audit", Version: "1.0.0", TrustTier: "corporate", WasmSha256: "7057dbabb02d06cffb08f9bf3124f966"},
+		},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) SearchPlaybooks(_ context.Context, _ *vraxterv1.SearchPlaybooksRequest) (*vraxterv1.SearchPlaybooksResponse, error) {
+	return &vraxterv1.SearchPlaybooksResponse{
+		Playbooks: []*vraxterv1.Playbook{
+			{PlaybookId: "pb-1", Title: "TLS Rotation Runbook", Tags: []string{"tls", "cert"}, Resolution: "Rotate leaf cert", VerifiedBy: "local-admin"},
+		},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) PromoteSession(_ context.Context, req *vraxterv1.PromoteSessionRequest) (*vraxterv1.PromoteSessionResponse, error) {
+	title := req.GetTitle()
+	if title == "" {
+		title = "Promoted Runbook"
 	}
-	raw, _ := json.Marshal(br)
+	return &vraxterv1.PromoteSessionResponse{
+		Playbook: &vraxterv1.Playbook{PlaybookId: "pb-prom-1", SourceSessionId: req.GetSessionId(), Title: title, VerifiedBy: "local-admin"},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) CloseSession(_ context.Context, req *vraxterv1.CloseSessionRequest) (*vraxterv1.CloseSessionResponse, error) {
+	return &vraxterv1.CloseSessionResponse{Session: &vraxterv1.Session{SessionId: req.GetSessionId(), Status: "closed"}}, nil
+}
+
+func (f *fakeWorkstationServer) QueryAudit(_ context.Context, _ *vraxterv1.QueryAuditRequest) (*vraxterv1.QueryAuditResponse, error) {
+	return &vraxterv1.QueryAuditResponse{
+		Entries: []*vraxterv1.AuditEntry{{Seq: 21, Kind: "skill_loaded", PrincipalId: "local-admin", Summary: "loaded tls-cert-audit@1.0.0"}},
+	}, nil
+}
+
+func (f *fakeWorkstationServer) IngestEvent(_ context.Context, _ *vraxterv1.IngestEventRequest) (*vraxterv1.IngestEventResponse, error) {
+	raw, _ := json.Marshal(map[string]bool{"ok": true})
 	return &vraxterv1.IngestEventResponse{
-		EventId:  "ev-topo-1",
+		EventId:  "ev-1",
 		Accepted: true,
 		Results:  []*vraxterv1.ActionResult{{Status: "succeeded", OutputJson: raw}},
 	}, nil
@@ -215,6 +256,9 @@ func (f *fakeWorkstationServer) ConverseStream(req *vraxterv1.ConverseRequest, s
 			ExecutedActions: []*vraxterv1.ActionResult{
 				{Status: "succeeded", FuelConsumed: 4200000, PeakMemoryBytes: 3145728},
 			},
+			Artifacts: []*vraxterv1.ArtifactOutput{
+				{ArtifactId: "art-1", Filename: "tls-audit.json", MediaType: "application/json", Sha256: "abc123def456", ByteSize: 791, StoragePath: "/artifacts/tls-audit.json"},
+			},
 		},
 	})
 }
@@ -240,6 +284,8 @@ func newFakeClient(t *testing.T, srvImpl *fakeWorkstationServer) *rpc.Client {
 	vraxterv1.RegisterSkillServiceServer(gs, srvImpl)
 	vraxterv1.RegisterAuditServiceServer(gs, srvImpl)
 	vraxterv1.RegisterSessionServiceServer(gs, srvImpl)
+	vraxterv1.RegisterTopologyServiceServer(gs, srvImpl)
+	vraxterv1.RegisterPlaybookServiceServer(gs, srvImpl)
 	go func() { _ = gs.Serve(lis) }()
 	t.Cleanup(func() {
 		gs.Stop()
@@ -447,8 +493,14 @@ func TestWorkstationProportionsHeroInspectorAndAutocomplete(t *testing.T) {
 	m = u.(Model)
 
 	// Autocomplete for / and @
-	if got := filterAutocomplete("/pl"); len(got) != 1 || got[0].Token != "/plan" {
-		t.Fatalf("filterAutocomplete(/pl) = %+v", got)
+	if got := filterAutocomplete("/pla"); len(got) != 2 || got[0].Token != "/plan" || got[1].Token != "/playbooks" {
+		t.Fatalf("filterAutocomplete(/pla) = %+v", got)
+	}
+	if got := filterAutocomplete("/plan"); len(got) != 1 || got[0].Token != "/plan" {
+		t.Fatalf("filterAutocomplete(/plan) = %+v", got)
+	}
+	if got := filterAutocomplete("/play"); len(got) != 1 || got[0].Token != "/playbooks" {
+		t.Fatalf("filterAutocomplete(/play) = %+v", got)
 	}
 	if got := filterAutocomplete("check @comp"); len(got) != 1 || got[0].Token != "@compliance" {
 		t.Fatalf("filterAutocomplete(@comp) = %+v", got)
@@ -547,8 +599,8 @@ func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
 		t.Fatalf("expected activeHITL cleared after resolution")
 	}
 
-	// 2. Native slash commands: /help, /audit, /topo, /new, /session, /clear
-	for _, cmdText := range []string{"/help", "/audit", "/topo edge-gw-01", "/new Incident Room", "/session", "/session sess-001", "/unknown"} {
+	// 2. Native slash commands: /help, /audit, /audit query, /skills, /playbooks, /topo, /new, /promote, /session, /artifacts, /unknown
+	for _, cmdText := range []string{"/help", "/audit", "/audit query skill_loaded", "/skills", "/playbooks tls", "/topo edge-gw-01", "/new Incident Room", "/promote TLS Incident", "/session", "/session sess-001", "/artifacts", "/unknown"} {
 		cmd = m.dispatchInput(cmdText)
 		if cmd != nil {
 			u, _ = m.Update(cmd())
@@ -596,10 +648,13 @@ func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
 		SessionId: "sess-001", Message: "check tls certs", PlanMode: "auto",
 	}, m.streamID))
 	fullView := stripANSI(m.View().Content)
-	for _, want := range []string{"WASM PRE-FLIGHT", "Ed25519 VERIFIED", "Audit Complete", "[COPY]", "· Ed25519"} {
+	for _, want := range []string{"WASM PRE-FLIGHT", "Ed25519 VERIFIED", "Audit Complete", "[COPY]", "tls-audit.json", "· Ed25519"} {
 		if !strings.Contains(fullView, want) {
 			t.Errorf("expected post-converse view to contain %q in:\n%s", want, fullView)
 		}
+	}
+	if c := m.dispatchInput("/artifacts"); c != nil {
+		t.Errorf("expected /artifacts to render synchronously")
 	}
 	// Clicking the rendered [COPY] code pill copies the snippet directly to clipboard
 	if len(m.codeCopyTargets) == 0 {
@@ -695,6 +750,27 @@ func TestNegativePathsAndErrorSurfaces(t *testing.T) {
 	if msg := inspectSkillCmd(context.Background(), nil, "s")().(skillInspectedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
 		t.Fatalf("nil client inspectSkill expected ErrUnavailable")
 	}
+	if msg := listSkillsCmd(context.Background(), nil)().(skillsListedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client listSkills expected ErrUnavailable")
+	}
+	if msg := searchPlaybooksCmd(context.Background(), nil, "tls", 5)().(playbooksSearchedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client searchPlaybooks expected ErrUnavailable")
+	}
+	if msg := promoteSessionCmd(context.Background(), nil, "s1", "t")().(playbookSavedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client promoteSession expected ErrUnavailable")
+	}
+	if msg := queryAuditCmd(context.Background(), nil, "", 5)().(auditQueriedMsg); !errors.Is(msg.err, rpc.ErrUnavailable) {
+		t.Fatalf("nil client queryAudit expected ErrUnavailable")
+	}
+	// Empty / error branches on ops handlers
+	m.handleSkillsListed(skillsListedMsg{err: rpc.ErrPermissionDenied})
+	m.handleSkillsListed(skillsListedMsg{})
+	m.handlePlaybooksSearched(playbooksSearchedMsg{err: rpc.ErrUnavailable})
+	m.handlePlaybooksSearched(playbooksSearchedMsg{query: "none"})
+	m.handlePlaybookSaved(playbookSavedMsg{err: rpc.ErrFailedPrecondition})
+	m.handleAuditQueried(auditQueriedMsg{err: rpc.ErrPermissionDenied})
+	m.handleAuditQueried(auditQueriedMsg{})
+	_ = m.dispatchInput("/promote")
 
 	// Render specialist block + notice severities + error paths
 	m.appendEntry(feedEntry{

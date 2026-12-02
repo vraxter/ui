@@ -67,6 +67,7 @@ type Model struct {
 
 	blastResult *rpc.BlastRadiusResult
 	blastErr    error
+	artifacts   []*vraxterv1.ArtifactOutput
 	metrics     telemetryMetrics
 	entries     []feedEntry
 
@@ -283,6 +284,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	default:
+		if handled, cmd := m.handleOpsMsg(msg); handled {
+			return m, cmd
+		}
 		if !m.streaming && m.activeHITL == nil && m.focus == focusComposer {
 			var cmd tea.Cmd
 			m.composer, cmd = m.composer.Update(msg)

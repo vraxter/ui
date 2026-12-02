@@ -25,6 +25,8 @@ type Client struct {
 	Skills    vraxterv1.SkillServiceClient
 	Audit     vraxterv1.AuditServiceClient
 	Sessions  vraxterv1.SessionServiceClient
+	Topology  vraxterv1.TopologyServiceClient
+	Playbooks vraxterv1.PlaybookServiceClient
 }
 
 // NewFromConn wraps an existing *grpc.ClientConn with typed service clients.
@@ -40,6 +42,8 @@ func NewFromConn(conn *grpc.ClientConn, scope Scope, kind TransportKind, endpoin
 		Skills:    vraxterv1.NewSkillServiceClient(conn),
 		Audit:     vraxterv1.NewAuditServiceClient(conn),
 		Sessions:  vraxterv1.NewSessionServiceClient(conn),
+		Topology:  vraxterv1.NewTopologyServiceClient(conn),
+		Playbooks: vraxterv1.NewPlaybookServiceClient(conn),
 	}
 }
 
@@ -180,6 +184,18 @@ func (c *Client) ResolveApproval(ctx context.Context, approvalID, nonce, decisio
 		return nil, sanitizeRPCError("ApprovalService.ResolveApproval", err)
 	}
 	return resp, nil
+}
+
+// ListSkills enumerates all loaded WASM skills in the active scope.
+func (c *Client) ListSkills(ctx context.Context) ([]*vraxterv1.SkillInfo, error) {
+	resp, err := c.Skills.ListSkills(ctx, &vraxterv1.ListSkillsRequest{
+		TenantId:   c.scope.TenantID,
+		VerticalId: c.scope.VerticalID,
+	})
+	if err != nil {
+		return nil, sanitizeRPCError("SkillService.ListSkills", err)
+	}
+	return resp.GetSkills(), nil
 }
 
 // InspectSkill retrieves read-only metadata for a loaded WASM skill.

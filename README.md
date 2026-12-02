@@ -51,7 +51,7 @@ defer client.Close()
 health, err := client.GetHealth(ctx)
 ```
 
-Every unary and streaming RPC automatically attaches `x-tenant-id` and `x-vertical-id` outgoing gRPC metadata and covers all 6 `vraxter.v1` services: `ConfigService`, `EventService`, `ApprovalService`, `SkillService`, `AuditService`, and `SessionService` (including resilient `ConverseStream`, `ResolvePlan`, `SubscribeTelemetry`, and `QueryBlastRadius`).
+Every unary and streaming RPC automatically attaches `x-tenant-id` and `x-vertical-id` outgoing gRPC metadata and covers all 8 `vraxter.v1` services: `ConfigService`, `EventService`, `ApprovalService`, `SkillService` (including `ListSkills`), `AuditService`, `SessionService`, `TopologyService` (`UpsertSnapshot`, `QueryBlastRadius`, `GetNode`), and `PlaybookService` (`SavePlaybook`, `PromoteSession`, `SearchPlaybooks`).
 
 ### 3. Embeddable TUI (`tui`) & Web Assets (`web`)
 

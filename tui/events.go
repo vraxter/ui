@@ -138,6 +138,7 @@ func (m *Model) handleConverseDone(msg converseDoneMsg) {
 	if p := msg.resp.GetPlan(); p != nil && len(p.GetSteps()) > 0 {
 		m.upsertStrategyEntry(p)
 	}
+	m.recordEmittedArtifacts(msg.resp.GetArtifacts())
 	if len(msg.resp.GetPendingApprovals()) > 0 && m.activeHITL == nil {
 		m.activateHITLFromTicket(msg.resp.GetPendingApprovals()[0])
 	} else if p := msg.resp.GetPlan(); p != nil && m.activeHITL == nil && (strings.EqualFold(p.GetStatus(), "pending") || strings.EqualFold(p.GetStatus(), "pending_confirmation")) {

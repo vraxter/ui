@@ -24,8 +24,12 @@ var slashCatalog = []autocompleteItem{
 	{Token: "/accept", Description: "Alias for /approve", Insert: "/accept"},
 	{Token: "/reject", Description: "Reject active HITL ticket or pending ExecutionPlan", Insert: "/reject"},
 	{Token: "/deny", Description: "Alias for /reject", Insert: "/deny"},
-	{Token: "/audit", Description: "Run AuditService.VerifyChain dual-sink integrity check", Insert: "/audit"},
+	{Token: "/audit", Description: "Verify Ed25519 ledger chain (or /audit query [kind])", Insert: "/audit"},
 	{Token: "/topo", Description: "Open [1] TOPO inspector & query Blast Radius", Insert: "/topo "},
+	{Token: "/skills", Description: "List verified WASM skills loaded in active scope", Insert: "/skills"},
+	{Token: "/playbooks", Description: "Search offline FTS5 verified runbooks", Insert: "/playbooks "},
+	{Token: "/promote", Description: "Close & promote active session to a verified Playbook", Insert: "/promote "},
+	{Token: "/artifacts", Description: "List SHA-256 artifacts emitted in this session", Insert: "/artifacts"},
 	{Token: "/session", Description: "Attach to an existing collaborative session by ID", Insert: "/session "},
 	{Token: "/new", Description: "Create a new encrypted session via SessionService", Insert: "/new "},
 	{Token: "/copy", Description: "Copy latest Vraxter output (or /copy code) to clipboard", Insert: "/copy"},
@@ -128,6 +132,10 @@ func (m *Model) dispatchInput(raw string) tea.Cmd {
 		m.quitting = true
 		return tea.Quit
 	case "/audit":
+		if strings.HasPrefix(strings.ToLower(arg), "query") {
+			kind := strings.TrimSpace(arg[len("query"):])
+			return queryAuditCmd(m.ctx, m.client, kind, 15)
+		}
 		m.appendEntry(feedEntry{
 			Kind:      entryNotice,
 			Author:    "AUDIT LEDGER",
@@ -136,6 +144,18 @@ func (m *Model) dispatchInput(raw string) tea.Cmd {
 			Timestamp: time.Now(),
 		})
 		return verifyAuditCmd(m.ctx, m.client)
+	case "/skills":
+		return listSkillsCmd(m.ctx, m.client)
+	case "/playbooks":
+		return searchPlaybooksCmd(m.ctx, m.client, arg, 10)
+	case "/promote":
+		if m.activeSessionID == "" {
+			m.appendEntry(feedEntry{Kind: entryNotice, Author: "NO ACTIVE SESSION", Body: "Attach or create a session before running /promote.", Severity: "warn", Timestamp: time.Now()})
+			return nil
+		}
+		return promoteSessionCmd(m.ctx, m.client, m.activeSessionID, arg)
+	case "/artifacts":
+		return m.listArtifactsNotice()
 	case "/topo":
 		m.inspectorOpen = true
 		m.inspectorTab = tabTopo
