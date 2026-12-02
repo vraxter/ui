@@ -69,52 +69,52 @@ type preFlightData struct {
 
 // pendingHITL unifies a pending ApprovalTicket or ExecutionPlan requiring confirmation.
 type pendingHITL struct {
-	IsPlan       bool
-	Approval     *vraxterv1.ApprovalTicket
-	Plan         *vraxterv1.ExecutionPlan
-	SessionID    string
-	Capability   string
-	ActionHash   string
-	Target       string
-	Identifier   string
-	RequestedBy  string
-	Rationale    string
+	IsPlan      bool
+	Approval    *vraxterv1.ApprovalTicket
+	Plan        *vraxterv1.ExecutionPlan
+	SessionID   string
+	Capability  string
+	ActionHash  string
+	Target      string
+	Identifier  string
+	RequestedBy string
+	Rationale   string
 }
 
 // feedEntry represents one rendered block inside the central transcript viewport.
 type feedEntry struct {
-	Kind       entryKind
-	Author     string
-	Timestamp  time.Time
-	Body       string
-	Severity   string
-	Receipt    *forensicReceipt
-	Plan       *vraxterv1.ExecutionPlan
-	PreFlight  *preFlightData
-	HITL       *pendingHITL
+	Kind      entryKind
+	Author    string
+	Timestamp time.Time
+	Body      string
+	Severity  string
+	Receipt   *forensicReceipt
+	Plan      *vraxterv1.ExecutionPlan
+	PreFlight *preFlightData
+	HITL      *pendingHITL
 }
 
 // telemetryMetrics holds live daemon telemetry synced exclusively from rpc.Client.
 type telemetryMetrics struct {
-	Mode              string
-	Provider          string
-	Model             string
-	TokensUsed        int
-	TokensMax         int
-	FastQueueDepth    int
-	FastQueueCap      int
-	SlowQueueDepth    int
-	SlowQueueCap      int
-	LedgerSeq         uint64
-	LedgerValid       bool
+	Mode               string
+	Provider           string
+	Model              string
+	TokensUsed         int
+	TokensMax          int
+	FastQueueDepth     int
+	FastQueueCap       int
+	SlowQueueDepth     int
+	SlowQueueCap       int
+	LedgerSeq          uint64
+	LedgerValid        bool
 	DualSinkConsistent bool
-	CircuitState      string
-	LicenseStatus     string
-	IsolationMode     string
-	ActiveRunners     int
-	PeakWasmMemBytes  uint64
-	LastFuelConsumed  uint64
-	RBACBindings      []rbacBindingView
+	CircuitState       string
+	LicenseStatus      string
+	IsolationMode      string
+	ActiveRunners      int
+	PeakWasmMemBytes   uint64
+	LastFuelConsumed   uint64
+	RBACBindings       []rbacBindingView
 }
 
 type rbacBindingView struct {

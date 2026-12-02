@@ -10,6 +10,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/alecthomas/chroma/v2/formatters"
 	"github.com/alecthomas/chroma/v2/lexers"
+	xansi "github.com/charmbracelet/x/ansi"
 
 	"github.com/vraxter/ui/theme"
 )
@@ -25,7 +26,7 @@ func boolPtr(b bool) *bool    { return &b }
 func uintPtr(u uint) *uint    { return &u }
 
 // vraxterGlamourStyle constructs a strictly calibrated Glamour v2 StyleConfig
-// with zero per-line background fills so outer surfaces remain continuous.
+// with zero per-line background fills so prose breathes directly on Obsidian.
 func vraxterGlamourStyle() ansi.StyleConfig {
 	return ansi.StyleConfig{
 		Document: ansi.StyleBlock{
@@ -38,7 +39,7 @@ func vraxterGlamourStyle() ansi.StyleConfig {
 		BlockQuote: ansi.StyleBlock{
 			StylePrimitive: ansi.StylePrimitive{Color: strPtr(theme.HexStone), Italic: boolPtr(true)},
 			Indent:         uintPtr(1),
-			IndentToken:    strPtr("▎ "),
+			IndentToken:    strPtr("│ "),
 		},
 		List: ansi.StyleList{
 			StyleBlock:  ansi.StyleBlock{StylePrimitive: ansi.StylePrimitive{Color: strPtr(theme.HexIvory)}},
@@ -52,14 +53,14 @@ func vraxterGlamourStyle() ansi.StyleConfig {
 		},
 		H1: ansi.StyleBlock{
 			StylePrimitive: ansi.StylePrimitive{
-				Prefix: "▸ ",
+				Prefix: "// ",
 				Color:  strPtr(theme.HexCopperSpecular),
 				Bold:   boolPtr(true),
 			},
 		},
 		H2: ansi.StyleBlock{
 			StylePrimitive: ansi.StylePrimitive{
-				Prefix: "▪ ",
+				Prefix: "- ",
 				Color:  strPtr(theme.HexCopperLight),
 				Bold:   boolPtr(true),
 			},
@@ -83,7 +84,7 @@ func vraxterGlamourStyle() ansi.StyleConfig {
 			StylePrimitive: ansi.StylePrimitive{
 				Prefix: "`",
 				Suffix: "`",
-				Color:  strPtr(theme.HexSapphireBright),
+				Color:  strPtr(theme.HexCopperLight),
 			},
 		},
 		Table: ansi.StyleTable{
@@ -95,8 +96,7 @@ func vraxterGlamourStyle() ansi.StyleConfig {
 	}
 }
 
-// splitFencedMarkdown isolates fenced ```lang code blocks from standard prose
-// so code blocks render inside #050608 cavities with our first-party Chroma style.
+// splitFencedMarkdown isolates fenced ```lang code blocks from standard prose.
 func splitFencedMarkdown(md string) []mdSegment {
 	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
 	var (
@@ -164,31 +164,60 @@ func highlightCode(code, lang string) string {
 	return strings.TrimRight(out.String(), "\n")
 }
 
-// renderCodeCavity renders highlighted code inside a CodeBg (#050608) cavity
-// topped by a CodeHeaderBg (#0B0D10) language strip.
-func renderCodeCavity(code, lang string, width int) string {
-	if width < 16 {
-		width = 16
+// renderCodeCavity renders highlighted code in Sophisticated Kernel's minimal
+// deep-obsidian style (top/bottom hairlines, zero line numbers, clickable [COPY] pill).
+func renderCodeCavity(code, lang string, maxWidth int) string {
+	codeLines := strings.Split(strings.TrimRight(code, "\n"), "\n")
+	if len(codeLines) == 0 {
+		codeLines = []string{""}
 	}
-	label := strings.ToUpper(strings.TrimSpace(lang))
-	if label == "" {
-		label = "CODE"
+	highlighted := strings.Split(highlightCode(strings.Join(codeLines, "\n"), lang), "\n")
+	for len(highlighted) < len(codeLines) {
+		highlighted = append(highlighted, "")
 	}
-	hdrLeft := lipgloss.NewStyle().Foreground(theme.SapphireBright).Bold(true).Render("  " + label)
-	hdrRight := lipgloss.NewStyle().Foreground(theme.Ash).Render("CHROMA // VRAXTER  ")
-	header := joinHorizontalGap(hdrLeft, hdrRight, theme.HexCodeHeaderBg, width)
 
-	highlighted := highlightCode(code, lang)
-	var indented []string
-	for _, l := range strings.Split(highlighted, "\n") {
-		indented = append(indented, "  "+l)
+	longest := 34
+	for _, raw := range codeLines {
+		if w := lipgloss.Width(raw); w > longest {
+			longest = w
+		}
 	}
-	body := paintSurface(strings.Join(indented, "\n"), theme.HexCodeBg, width)
-	return header + "\n" + body
+	boxW := min(max(longest+6, 44), min(max(maxWidth, 28), 84))
+	innerW := max(boxW-4, 20)
+
+	label := strings.ToLower(strings.TrimSpace(lang))
+	if label == "" {
+		label = "code"
+	}
+	countLabel := fmt.Sprintf("%d lines", len(codeLines))
+	if len(codeLines) == 1 {
+		countLabel = "1 line"
+	}
+
+	bg := bgSeq(theme.HexCodeBg)
+	rule := bg + fgSeq(theme.HexTitaniumMid) + strings.Repeat("─", boxW) + "\x1b[0m"
+	hdrLeft := lipgloss.NewStyle().Foreground(theme.Ash).Render("  " + label)
+	copyPill := pill("[COPY]", theme.HexStone, theme.HexTitaniumDark, true)
+	hdrRight := lipgloss.NewStyle().Foreground(theme.Ash).Render(countLabel+"  ") + copyPill + "  "
+	header := joinHorizontalGap(hdrLeft, hdrRight, theme.HexCodeBg, boxW)
+
+	rows := make([]string, 0, len(codeLines)+3)
+	rows = append(rows, rule, header)
+	for i := range codeLines {
+		hl := highlighted[i]
+		if lipgloss.Width(hl) > innerW {
+			hl = xansi.Truncate(hl, innerW, "…")
+		}
+		vis := lipgloss.Width(hl)
+		pad := strings.Repeat(" ", max(boxW-2-vis, 0))
+		rows = append(rows, bg+"  "+rewriteSGRBackground(hl, theme.HexCodeBg)+bg+pad+"\x1b[0m")
+	}
+	rows = append(rows, rule)
+	return strings.Join(rows, "\n")
 }
 
 // renderMarkdown renders Markdown prose via Glamour v2 (zero per-line bg bleed)
-// and fenced code blocks via Chroma v2 over CodeBg (#050608).
+// and fenced code blocks via Chroma v2 with clickable [COPY] pills.
 func renderMarkdown(md string, width int) string {
 	if width < 20 {
 		width = 20
@@ -220,5 +249,5 @@ func renderMarkdown(md string, width int) string {
 		}
 		parts = append(parts, lipgloss.NewStyle().Foreground(theme.Ivory).Render(fmt.Sprintf("%s", trimmed)))
 	}
-	return strings.Join(parts, "\n")
+	return strings.Join(parts, "\n\n")
 }

@@ -73,6 +73,14 @@ type Model struct {
 	acItems []autocompleteItem
 	acIndex int
 
+	sel             textSelection
+	inputSel        inputSelection
+	vpPlainLines    []string
+	codeCopyTargets []codeCopyTarget
+	nativeSelect    bool
+	copyToast       string
+	copyToastUntil  time.Time
+
 	streaming       bool
 	streamID        int
 	streamStage     string
@@ -113,7 +121,7 @@ func NewModel(ctx context.Context, client *rpc.Client, opts Options) Model {
 		width:           110,
 		height:          34,
 		heroVisible:     true,
-		inspectorTab:    tabTopo,
+		inspectorTab:    tabSysQuota,
 		focus:           focusComposer,
 		composer:        ta,
 		viewport:        vp,
@@ -144,10 +152,10 @@ func buildComposer() textarea.Model {
 	ta.MaxHeight = maxComposerLines
 	ta.SetHeight(minComposerLines)
 	ta.SetWidth(76)
-	ta.SetVirtualCursor(true)
+	ta.SetVirtualCursor(false)
 	ta.SetPromptFunc(2, func(info textarea.PromptInfo) string {
 		if info.LineNumber == 0 {
-			return "▸ "
+			return "> "
 		}
 		return "  "
 	})
@@ -161,18 +169,17 @@ func buildComposer() textarea.Model {
 	styles.Focused.EndOfBuffer = lipgloss.NewStyle().Background(theme.InputBg).Foreground(theme.InputBg)
 	styles.Blurred = styles.Focused
 	styles.Blurred.Prompt = lipgloss.NewStyle().Background(theme.InputBg).Foreground(theme.Copper)
-	styles.Cursor.Color = theme.CopperSpecular
-	styles.Cursor.Shape = tea.CursorBlock
+	styles.Cursor.Color = theme.Copper
+	styles.Cursor.Shape = tea.CursorBar
 	styles.Cursor.Blink = true
 	ta.SetStyles(styles)
 	_ = ta.Focus()
 	return ta
 }
 
-// Init triggers virtual cursor blink, initial gRPC snapshots, telemetry, and timers.
+// Init triggers initial gRPC snapshots, telemetry, and animation timers.
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(
-		textarea.Blink,
 		fetchSnapshotCmd(m.ctx, m.client),
 		startTelemetryCmd(m.ctx, m.client),
 		m.refreshTickCmd(),
@@ -186,12 +193,14 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = max(msg.Width, 48)
 		m.height = max(msg.Height, 16)
+		m.sel = textSelection{}
+		m.inputSel = inputSelection{}
 		if !m.heroUserPinned {
 			m.heroVisible = m.height >= compactHeroH
 		}
 		m.syncLayout()
 		m.rebuildViewport(false)
-		return m, nil
+		return m, tea.ClearScreen
 
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
@@ -201,6 +210,16 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseClickMsg:
 		return m.handleMouseClick(msg)
+
+	case tea.MouseMotionMsg:
+		return m.handleMouseMotion(msg)
+
+	case tea.MouseReleaseMsg:
+		return m.handleMouseRelease(msg)
+
+	case clipboardCopiedMsg:
+		m.handleClipboardCopied(msg)
+		return m, nil
 
 	case spinner.TickMsg:
 		var cmd tea.Cmd
@@ -241,7 +260,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case converseDoneMsg:
 		m.handleConverseDone(msg)
-		return m, nil
+		return m, fetchSnapshotCmd(m.ctx, m.client)
 
 	case approvalResolvedMsg:
 		m.handleApprovalResolved(msg)
@@ -286,14 +305,20 @@ func (m Model) View() tea.View {
 	}
 
 	middle := m.renderWorkspace(w)
-	rows = append(rows, middle, m.renderCommandDeck(w))
+	deck := m.renderCommandDeck(w)
+	rows = append(rows, middle, deck)
 
 	v := tea.NewView(strings.Join(rows, "\n"))
 	v.AltScreen = true
-	v.MouseMode = tea.MouseModeCellMotion
+	if m.nativeSelect {
+		v.MouseMode = tea.MouseModeNone
+	} else {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	v.WindowTitle = "Vraxter Workstation // v1.0"
 	v.BackgroundColor = theme.TuiBg
 	v.ForegroundColor = theme.Ivory
+	v.Cursor = m.hardwareCursor(w, middle)
 	return v
 }
 

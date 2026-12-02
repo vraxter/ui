@@ -12,6 +12,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 	switch k {
 	case "ctrl+c":
+		if m.focus == focusComposer && !m.inputSel.isEmpty() {
+			txt := m.inputSel.selectedText(m.composer.Value())
+			return m, copyToClipboardCmd(txt)
+		}
+		if txt := extractSelectedText(m.vpPlainLines, m.sel); txt != "" {
+			m.sel = textSelection{}
+			return m, copyToClipboardCmd(txt)
+		}
 		m.quitting = true
 		return m, tea.Quit
 	case "ctrl+b":
@@ -33,6 +41,25 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		m.heroUserPinned = true
 		m.heroVisible = !m.heroVisible
 		m.syncLayout()
+		return m, nil
+	case "ctrl+y":
+		if txt := extractSelectedText(m.vpPlainLines, m.sel); txt != "" {
+			m.sel = textSelection{}
+			return m, copyToClipboardCmd(txt)
+		}
+		if txt := m.latestAssistantText(false); txt != "" {
+			return m, copyToClipboardCmd(txt)
+		}
+		m.setCopyToast("Nothing to copy yet")
+		return m, nil
+	case "f2":
+		m.nativeSelect = !m.nativeSelect
+		m.sel = textSelection{}
+		if m.nativeSelect {
+			m.setCopyToast("Native terminal select ON (press F2 to return)")
+		} else {
+			m.setCopyToast("Interactive mouse + drag-copy ON")
+		}
 		return m, nil
 	case "pgup":
 		m.scrollBy(-max(m.viewport.Height()/2, 3))
@@ -196,6 +223,10 @@ func (m Model) handleComposerKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, m.dispatchInput(raw)
 	}
 
+	if handled, selCmd := m.handleInputSelectionKey(msg); handled {
+		return m, selCmd
+	}
+
 	var cmd tea.Cmd
 	m.composer, cmd = m.composer.Update(msg)
 	m.acItems = filterAutocomplete(m.composer.Value())
@@ -221,35 +252,75 @@ func (m Model) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
 	if mouse.Button != tea.MouseLeft {
 		return m, nil
 	}
+	m.sel = textSelection{}
+	m.inputSel = inputSelection{}
+	margin := outerGutter(max(m.width, 48))
+
+	// 1. Outline Decision Bridge buttons (exact offset from margin + box border/pad)
 	if m.activeHITL != nil && mouse.Y >= m.height-4 {
+		relX := mouse.X - (margin + 3)
 		switch {
-		case mouse.X < 28:
+		case relX >= 0 && relX < 23:
 			m.decisionIdx = decisionAccept
 			return m, m.resolveActiveHITL(true, "accepted via mouse")
-		case mouse.X < 54:
+		case relX >= 23 && relX < 43:
 			m.decisionIdx = decisionReject
 			return m, m.resolveActiveHITL(false, "denied via mouse")
-		default:
+		case relX >= 43:
 			m.decisionIdx = decisionAmend
 			m.amending = true
 			m.syncLayout()
 			return m, nil
 		}
 	}
+
+	// 2. Borderless elevated Inspector — exact 1-column hit-testing on tab pills
 	if m.inspectorOpen {
-		leftW, rightW := m.paneWidths(m.width)
-		if rightW > 0 && mouse.X > leftW {
+		inspX, inspY, inspW, inspH := m.inspectorBounds()
+		if inspW > 0 && mouse.X >= inspX && mouse.X < inspX+inspW && mouse.Y >= inspY && mouse.Y < inspY+inspH {
 			m.focus = focusInspector
-			relX := mouse.X - leftW
-			switch {
-			case relX < rightW/3:
-				m.inspectorTab = tabTopo
-			case relX < (2*rightW)/3:
-				m.inspectorTab = tabRoom
-			default:
-				m.inspectorTab = tabSysQuota
+			m.composer.Blur()
+			// Allow clicks on the tab pill row (inspY) and divider row (inspY+1)
+			if mouse.Y <= inspY+1 {
+				ranges := inspectorTabRanges(inspX, max(inspW-2, 20))
+				tabs := [3]inspectorTab{tabTopo, tabRoom, tabSysQuota}
+				for i, r := range ranges {
+					if mouse.X >= r[0] && mouse.X <= r[1] {
+						m.inspectorTab = tabs[i]
+						break
+					}
+				}
+			}
+			return m, nil
+		}
+	}
+
+	// 3. Transcript viewport — clickable code [COPY] pill OR live drag-to-copy selection
+	vpTop := m.workspaceOriginY()
+	vpBot := vpTop + m.viewport.Height()
+	vpLeft := margin
+	vpRight := margin + m.viewport.Width()
+	if mouse.Y >= vpTop && mouse.Y < vpBot && mouse.X >= vpLeft && mouse.X < vpRight {
+		pos := textPos{
+			row: m.viewport.YOffset() + (mouse.Y - vpTop),
+			col: mouse.X - vpLeft,
+		}
+		for _, tgt := range m.codeCopyTargets {
+			if tgt.row == pos.row && pos.col >= tgt.x0 && pos.col <= tgt.x1 {
+				return m, copyToClipboardCmd(tgt.code)
 			}
 		}
+		m.sel = textSelection{active: true, dragging: true, anchor: pos, end: pos}
+		return m, nil
+	}
+
+	// 4. Clicking composer positions caret and starts live input drag-selection
+	if m.activeHITL == nil && !m.streaming && mouse.Y >= m.height-m.composer.Height()-3 {
+		m.focus = focusComposer
+		_ = m.composer.Focus()
+		idx := m.inputClickIndex(mouse.X, mouse.Y)
+		setComposerCaret(&m.composer, idx)
+		m.inputSel = inputSelection{active: true, dragging: true, anchor: idx, end: idx}
 	}
 	return m, nil
 }

@@ -123,6 +123,10 @@ func paintSurface(content, bgHex string, width int) string {
 	bg := bgSeq(bgHex)
 	for i, line := range lines {
 		vis := lipgloss.Width(line)
+		if vis > width {
+			line = lipgloss.NewStyle().MaxWidth(width).Render(line)
+			vis = lipgloss.Width(line)
+		}
 		pad := ""
 		if vis < width {
 			pad = strings.Repeat(" ", width-vis)
@@ -132,8 +136,8 @@ func paintSurface(content, bgHex string, width int) string {
 	return strings.Join(out, "\n")
 }
 
-// solidBox renders a rounded Unicode border box with continuous TrueColor bgHex
-// across border edges, padding, and interior content without ANSI bleeding.
+// solidBox renders a sharp architectural Unicode border box with continuous
+// TrueColor bgHex across border edges, padding, and interior content without ANSI bleeding.
 func solidBox(content, bgHex, borderHex string, width, padH int) string {
 	if width < 6 {
 		width = 6
@@ -146,8 +150,8 @@ func solidBox(content, bgHex, borderHex string, width, padH int) string {
 	bg := bgSeq(bgHex)
 	hLine := strings.Repeat("─", width-2)
 
-	top := bg + bFg + "╭" + hLine + "╮\x1b[0m"
-	bottom := bg + bFg + "╰" + hLine + "╯\x1b[0m"
+	top := bg + bFg + "┌" + hLine + "┐\x1b[0m"
+	bottom := bg + bFg + "└" + hLine + "┘\x1b[0m"
 
 	padStr := strings.Repeat(" ", padH)
 	lines := strings.Split(content, "\n")
@@ -155,6 +159,10 @@ func solidBox(content, bgHex, borderHex string, width, padH int) string {
 	rows = append(rows, top)
 	for _, line := range lines {
 		vis := lipgloss.Width(line)
+		if vis > innerWidth {
+			line = lipgloss.NewStyle().MaxWidth(innerWidth).Render(line)
+			vis = lipgloss.Width(line)
+		}
 		rightPad := ""
 		if vis < innerWidth {
 			rightPad = strings.Repeat(" ", innerWidth-vis)
@@ -168,25 +176,47 @@ func solidBox(content, bgHex, borderHex string, width, padH int) string {
 	return strings.Join(rows, "\n")
 }
 
-// leftAccent renders content onto solid bgHex with a full-height left accent bar
-// in accentHex, preventing ANSI background gaps on multi-line blocks.
+// leftAccent renders content onto solid bgHex with a full-height architectural
+// left accent bar in accentHex, preventing ANSI background gaps on multi-line blocks.
 func leftAccent(content, bgHex, accentHex string, width int) string {
-	if width < 4 {
-		width = 4
+	if width < 6 {
+		width = 6
 	}
-	innerWidth := max(width-3, 1)
+	innerWidth := max(width-5, 1)
 	aFg := fgSeq(accentHex)
 	bg := bgSeq(bgHex)
 	lines := strings.Split(content, "\n")
 	out := make([]string, len(lines))
 	for i, line := range lines {
 		vis := lipgloss.Width(line)
+		if vis > innerWidth {
+			line = lipgloss.NewStyle().MaxWidth(innerWidth).Render(line)
+			vis = lipgloss.Width(line)
+		}
 		pad := ""
 		if vis < innerWidth {
 			pad = strings.Repeat(" ", innerWidth-vis)
 		}
-		out[i] = bg + aFg + "┃" + bg + " " +
-			rewriteSGRBackground(line, bgHex) + bg + pad + " \x1b[0m"
+		out[i] = bg + aFg + "┃" + bg + "  " +
+			rewriteSGRBackground(line, bgHex) + bg + pad + "  \x1b[0m"
+	}
+	return strings.Join(out, "\n")
+}
+
+// insetSurface centers a block with symmetric horizontal margin painted in canvasBg.
+func insetSurface(block, canvasBg string, outerWidth, margin int) string {
+	if margin <= 0 {
+		return block
+	}
+	bg := bgSeq(canvasBg)
+	pad := bg + strings.Repeat(" ", margin) + "\x1b[0m"
+	lines := strings.Split(block, "\n")
+	out := make([]string, len(lines))
+	for i, ln := range lines {
+		vis := lipgloss.Width(ln)
+		rem := max(outerWidth-margin-vis, 0)
+		rightPad := bg + strings.Repeat(" ", rem) + "\x1b[0m"
+		out[i] = pad + ln + rightPad
 	}
 	return strings.Join(out, "\n")
 }
@@ -203,8 +233,8 @@ func pill(label, fgHex, bgHex string, bold bool) string {
 	return st.Render(label)
 }
 
-// quotaBar renders a universal block progress/quota meter using ▰ (filled) and ▱ (empty),
-// avoiding Braille glyphs that render as [?] in standard Windows Terminal fonts.
+// quotaBar renders a universal block progress/quota meter using █ (filled) and ░ (empty),
+// guaranteed to render cleanly across Windows Terminal (Consolas/Cascadia) and Unix TTYs.
 func quotaBar(ratio float64, width int) string {
 	if width <= 0 {
 		width = 5
@@ -214,27 +244,29 @@ func quotaBar(ratio float64, width int) string {
 	if filled > width {
 		filled = width
 	}
-	return strings.Repeat("▰", filled) + strings.Repeat("▱", width-filled)
+	return strings.Repeat("█", filled) + strings.Repeat("░", width-filled)
 }
 
-// newSigilSpinner constructs the custom 2x4 Vraxter sigil spinner progressively
-// illuminated in CopperSpecular, CopperLight, and Copper.
+// newSigilSpinner constructs the 8-frame Eclipse Singularity kinetic spinner
+// progressively illuminated in Copper, CopperLight, and CopperSpecular (100% Consolas-safe).
 func newSigilSpinner() spinner.Model {
 	spec := lipgloss.NewStyle().Foreground(theme.CopperSpecular).Bold(true)
 	light := lipgloss.NewStyle().Foreground(theme.CopperLight).Bold(true)
 	base := lipgloss.NewStyle().Foreground(theme.Copper)
 
 	frames := []string{
-		spec.Render(`\`) + light.Render(`/`) + base.Render(`\/`),
-		base.Render(`\`) + spec.Render(`/`) + light.Render(`\`) + base.Render(`/`),
-		base.Render(`\/`) + spec.Render(`\`) + light.Render(`/`),
-		light.Render(`/`) + base.Render(`\`) + light.Render(`/`) + spec.Render(`\`),
-		spec.Render(`/`) + light.Render(`\`) + spec.Render(`/`) + base.Render(`\`),
-		light.Render(`\/`) + spec.Render(`\/`),
+		base.Render("─(·)─"),
+		base.Render("─(○)─"),
+		light.Render("─(●)─"),
+		light.Render("═(●)═"),
+		spec.Render("═(■)═"),
+		light.Render("═(●)═"),
+		light.Render("─(●)─"),
+		base.Render("─(○)─"),
 	}
 	return spinner.New(spinner.WithSpinner(spinner.Spinner{
 		Frames: frames,
-		FPS:    120 * time.Millisecond,
+		FPS:    160 * time.Millisecond,
 	}))
 }
 
@@ -276,6 +308,10 @@ func renderScrollbar(height int, scrollPct float64, totalLines, visibleLines int
 func joinHorizontalGap(left, right, bgHex string, width int) string {
 	lw := lipgloss.Width(left)
 	rw := lipgloss.Width(right)
+	if lw+rw+1 > width && width > rw+2 {
+		left = lipgloss.NewStyle().MaxWidth(width - rw - 1).Render(left)
+		lw = lipgloss.Width(left)
+	}
 	gap := width - lw - rw
 	if gap < 1 {
 		gap = 1

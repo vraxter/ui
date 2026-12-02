@@ -9,19 +9,15 @@ import (
 	"github.com/vraxter/ui/theme"
 )
 
-// renderInspector renders the right-side tactical inspector panel (~35% width),
-// toggled via Ctrl+B with tabs [1] TOPO, [2] ROOM, and [3] SYS & QUOTA.
+// renderInspector renders the right-side borderless elevated tactical inspector panel,
+// toggled via Ctrl+B with pill tabs [1] TOPO, [2] ROOM, and [3] QUOTA.
 func (m Model) renderInspector(width, height int) string {
 	if width < 24 {
 		width = 24
 	}
-	innerW := max(width-4, 20)
-	borderHex := theme.HexTitaniumLight
-	if m.focus == focusInspector {
-		borderHex = theme.HexCopper
-	}
+	innerW := max(width-2, 20)
 
-	tabs := m.renderInspectorTabs()
+	tabs := m.renderInspectorTabs(innerW)
 	var body string
 	switch m.inspectorTab {
 	case tabTopo:
@@ -32,32 +28,49 @@ func (m Model) renderInspector(width, height int) string {
 		body = m.renderSysQuotaTab(innerW)
 	}
 
-	contentLines := strings.Split(tabs+"\n"+lipgloss.NewStyle().Foreground(theme.Slate).Render(strings.Repeat("─", innerW))+"\n"+body, "\n")
-	targetRows := max(height-2, 4)
+	rule := lipgloss.NewStyle().Foreground(theme.TitaniumMid).Render(strings.Repeat("─", innerW))
+	contentLines := strings.Split(" "+tabs+"\n "+rule+"\n"+indentBlock(body, " "), "\n")
+	targetRows := max(height, 4)
 	for len(contentLines) < targetRows {
 		contentLines = append(contentLines, "")
 	}
 	if len(contentLines) > targetRows {
 		contentLines = contentLines[:targetRows]
 	}
-	return solidBox(strings.Join(contentLines, "\n"), theme.HexObsidian, borderHex, width, 1)
+	return paintSurface(strings.Join(contentLines, "\n"), theme.HexTitaniumDark, width)
 }
 
-func (m Model) renderInspectorTabs() string {
-	labels := []struct {
-		tab   inspectorTab
-		title string
-	}{
-		{tabTopo, "[1] TOPO"},
-		{tabRoom, "[2] ROOM"},
-		{tabSysQuota, "[3] SYS & QUOTA"},
+func inspectorTabTitles(innerW int) [3]string {
+	sysTitle := "[3] SYS & QUOTA"
+	if innerW < 39 {
+		sysTitle = "[3] QUOTA"
 	}
+	return [3]string{"[1] TOPO", "[2] ROOM", sysTitle}
+}
+
+// inspectorTabRanges returns exact 0-based inclusive screen X intervals [x0, x1]
+// for each of the 3 inspector tab pills inside the borderless elevated panel.
+func inspectorTabRanges(inspX, innerW int) [3][2]int {
+	titles := inspectorTabTitles(innerW)
+	curX := inspX + 1 // 1 col horizontal padding inside elevated surface
+	var ranges [3][2]int
+	for i, t := range titles {
+		w := lipgloss.Width(t) + 2 // pill() adds 1 left + 1 right padding
+		ranges[i] = [2]int{curX, curX + w - 1}
+		curX += w + 1 // 1 space gap between tab pills
+	}
+	return ranges
+}
+
+func (m Model) renderInspectorTabs(innerW int) string {
+	titles := inspectorTabTitles(innerW)
+	tabs := [3]inspectorTab{tabTopo, tabRoom, tabSysQuota}
 	var out []string
-	for _, item := range labels {
-		if m.inspectorTab == item.tab {
-			out = append(out, pill(item.title, theme.HexCopperSpecular, theme.HexFocusPillBg, true))
+	for i, tab := range tabs {
+		if m.inspectorTab == tab {
+			out = append(out, pill(titles[i], theme.HexCopperSpecular, theme.HexFocusPillBg, true))
 		} else {
-			out = append(out, pill(item.title, theme.HexAsh, theme.HexInactiveBadgeBg, false))
+			out = append(out, pill(titles[i], theme.HexAsh, theme.HexInactiveBadgeBg, false))
 		}
 	}
 	return strings.Join(out, " ")
@@ -182,7 +195,7 @@ func (m Model) renderRoomTab(width int) string {
 }
 
 func (m Model) renderSysQuotaTab(_ int) string {
-	hdr := lipgloss.NewStyle().Foreground(theme.SapphireBright).Bold(true).Render("SYSTEM, LICENSE & QUOTAS")
+	hdr := lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render("SYSTEM, LICENSE & QUOTAS")
 
 	circuit := defaultDash(m.metrics.CircuitState)
 	circuitColor := theme.HexLedEmerald
@@ -198,7 +211,7 @@ func (m Model) renderSysQuotaTab(_ int) string {
 	if maxTok <= 0 {
 		maxTok = 32000
 	}
-	tokBar := lipgloss.NewStyle().Foreground(theme.SapphireBright).Render(quotaBar(m.tokenRatioPos, 10))
+	tokBar := lipgloss.NewStyle().Foreground(theme.Copper).Render(quotaBar(m.tokenRatioPos, 10))
 	fastRatio := float64(m.metrics.FastQueueDepth) / float64(max(m.metrics.FastQueueCap, 1))
 	slowRatio := float64(m.metrics.SlowQueueDepth) / float64(max(m.metrics.SlowQueueCap, 1))
 
@@ -232,6 +245,24 @@ func (m Model) renderSysQuotaTab(_ int) string {
 		lbl.Render("Peak Linear Mem: ") + val.Render(formatBytes(m.metrics.PeakWasmMemBytes)),
 		lbl.Render("Last Fuel Used:  ") + val.Render(fmt.Sprintf("%d instr", m.metrics.LastFuelConsumed)),
 		lbl.Render("Pending HITL:    ") + val.Render(fmt.Sprintf("%d tickets", len(m.pendingApprovals))),
+		"",
+		lipgloss.NewStyle().Foreground(theme.CopperLight).Bold(true).Render("ACTIVE SESSIONS"),
+		lbl.Render("Attached: ") + val.Render(shortID(m.activeSessionID, "detached")) + lbl.Render(fmt.Sprintf(" (%d total)", len(m.sessions))),
+	}
+	sigText := "Ed25519 Dual-Sink VERIFIED"
+	sigColor := theme.LedEmerald
+	if !m.metrics.LedgerValid && m.health != nil {
+		sigText = "Ledger Signature Attention"
+		sigColor = theme.LedCrimson
+	}
+	lines = append(lines, "", lipgloss.NewStyle().Foreground(sigColor).Bold(true).Render(brandMicroMark+" "+sigText))
+	return strings.Join(lines, "\n")
+}
+
+func indentBlock(content, prefix string) string {
+	lines := strings.Split(content, "\n")
+	for i, l := range lines {
+		lines[i] = prefix + l
 	}
 	return strings.Join(lines, "\n")
 }

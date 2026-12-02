@@ -11,16 +11,12 @@ import (
 	"github.com/vraxter/ui/theme"
 )
 
-var heroSigilRows = []string{
-	`\    /\    /`,
-	` \  /  \  / `,
-	`  \/    \/  `,
-	`  /\    /\  `,
-	` /  \  /  \ `,
-	`/    \/    \`,
-}
+const (
+	brandMicroMark    = "─●─"
+	brandCompactSigil = "═(●)═"
+)
 
-// renderTopBar renders Zone 1: 1-line Transport & Scope status bar.
+// renderTopBar renders Zone 1: dual-chrome top header bar with UDS, Tenant pill, and Airgap LED.
 func (m Model) renderTopBar(width int) string {
 	ledColor := theme.LedEmerald
 	if m.lastErr != nil {
@@ -28,30 +24,33 @@ func (m Model) renderTopBar(width int) string {
 	} else if m.streaming {
 		ledColor = theme.LedAmber
 	}
-	led := lipgloss.NewStyle().Foreground(ledColor).Bold(true).Render("●")
+	led := lipgloss.NewStyle().Foreground(ledColor).Bold(true).Render("━")
 	title := lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render("VRAXTER WORKSTATION")
-	ver := lipgloss.NewStyle().Foreground(theme.CopperLight).Render(" // TUI v1.0")
-	sep := lipgloss.NewStyle().Foreground(theme.Slate).Render(" │ ")
-
-	transportText := formatTransportLabel(m.client)
-	transport := lipgloss.NewStyle().Foreground(theme.SapphireBright).Render(transportText)
-	left := " " + led + " " + title + ver + sep + transport
+	ver := lipgloss.NewStyle().Foreground(theme.Ash).Render(" // TUI v1.0")
+	sep := lipgloss.NewStyle().Foreground(theme.Slate).Render("  │  ")
 
 	vertical := strings.ToUpper(defaultDash(m.scope.VerticalID))
 	scopePill := pill(
-		fmt.Sprintf("[TENANT: %s · %s]", m.scope.TenantID, vertical),
-		theme.HexIvory,
-		theme.HexTitaniumMid,
-		true,
+		fmt.Sprintf("TENANT: %s · %s", m.scope.TenantID, vertical),
+		theme.HexCopperLight,
+		theme.HexTitaniumDark,
+		false,
 	)
-	isoLabel, isoFg, isoBg := isolationBadge(m.metrics.IsolationMode)
-	isoPill := pill("["+isoLabel+"]", isoFg, isoBg, true)
-	right := scopePill + " " + isoPill + " "
+	isoLabel, isoFg, _ := isolationBadge(m.metrics.IsolationMode)
+	isoBadge := lipgloss.NewStyle().Foreground(lipgloss.Color(isoFg)).Render("●") + " " +
+		lipgloss.NewStyle().Foreground(theme.Stone).Render(isoLabel)
+	right := scopePill + "   " + isoBadge + "  "
 
-	return joinHorizontalGap(left, right, theme.HexHeaderBg, width)
+	prefix := "  " + led + "  " + title + ver + sep
+	maxTransport := max(width-lipgloss.Width(prefix)-lipgloss.Width(right)-2, 12)
+	transportText := formatTransportLabel(m.client, maxTransport)
+	transport := lipgloss.NewStyle().Foreground(theme.Stone).Render(transportText)
+	left := prefix + transport
+
+	return joinHorizontalGap(left, right, theme.HexObsidian, width)
 }
 
-// renderTelemetryRibbon renders Zone 2: 1-line Live Telemetry Ribbon.
+// renderTelemetryRibbon renders Zone 2: muted Session / Mode / TKN / OODA / Ledger ribbon.
 func (m Model) renderTelemetryRibbon(width int) string {
 	sessLabel := shortID(m.activeSessionID, "detached")
 	mode := m.metrics.Mode
@@ -63,14 +62,9 @@ func (m Model) renderTelemetryRibbon(width int) string {
 	if maxTok <= 0 {
 		maxTok = 32000
 	}
-	pct := int(math.Round(m.tokenRatioPos * 100))
-	if pct < 0 {
-		pct = 0
-	}
-	if pct > 100 {
-		pct = 100
-	}
-	barColor := theme.SapphireBright
+	pct := max(min(int(math.Round(m.tokenRatioPos*100)), 100), 0)
+
+	barColor := theme.Copper
 	if m.tokenRatioPos >= 0.85 {
 		barColor = theme.LedCrimson
 	} else if m.tokenRatioPos >= 0.65 {
@@ -84,102 +78,104 @@ func (m Model) renderTelemetryRibbon(width int) string {
 	}
 
 	lbl := lipgloss.NewStyle().Foreground(theme.Ash)
-	val := lipgloss.NewStyle().Foreground(theme.Ivory)
-	sap := lipgloss.NewStyle().Foreground(theme.SapphireBright)
+	val := lipgloss.NewStyle().Foreground(theme.Stone)
+	accent := lipgloss.NewStyle().Foreground(theme.CopperLight)
 	div := lipgloss.NewStyle().Foreground(theme.Slate).Render(" │ ")
 
 	parts := []string{
-		lbl.Render(" Session: ") + val.Render(sessLabel),
-		lbl.Render("Mode: ") + sap.Render(mode),
+		lbl.Render("  Session: ") + val.Render(sessLabel),
+		lbl.Render("Mode: ") + accent.Render(mode),
 		lbl.Render("TKN: ") + val.Render(fmt.Sprintf("%d/%d ", used, maxTok)) + bar + lbl.Render(fmt.Sprintf(" (%d%%)", pct)),
-		lbl.Render("OODA: ") + sap.Render(fmt.Sprintf("F %d/%d · S %d/%d", m.metrics.FastQueueDepth, m.metrics.FastQueueCap, m.metrics.SlowQueueDepth, m.metrics.SlowQueueCap)),
+		lbl.Render("OODA: ") + val.Render(fmt.Sprintf("F %d/%d · S %d/%d", m.metrics.FastQueueDepth, m.metrics.FastQueueCap, m.metrics.SlowQueueDepth, m.metrics.SlowQueueCap)),
 		lbl.Render("Ledger: ") + val.Render(fmt.Sprintf("#%d ", m.metrics.LedgerSeq)) + ledgerBadge,
 	}
-	return paintSurface(strings.Join(parts, div), theme.HexObsidian, width)
+	return paintSurface(strings.Join(parts, div), theme.HexTuiBg, width)
 }
 
-// renderHeroCard renders Zone 3: Collapsible Hero Card with horizontal 6-row XX sigil,
-// operator greeting block, CopperLine vertical divider, and Active Routing tips.
+// renderHeroCard renders Zone 3: Sophisticated Kernel compact bordered Hero
+// featuring the Eclipse Singularity sigil, live status/spinner, engine, and vault.
 func (m Model) renderHeroCard(width int) string {
-	innerW := max(width-6, 48)
-	sigilW := 14
-	idW := max(min((innerW-sigilW-5)*44/100, 38), 24)
-	rightW := max(innerW-sigilW-idW-5, 24)
+	margin := outerGutter(width)
+	boxW := max(width-(2*margin), 48)
+	innerW := max(boxW-4, 40)
 
-	sigilStyle := lipgloss.NewStyle().Foreground(theme.CopperLight).Bold(true)
-	sigilLines := make([]string, len(heroSigilRows))
-	for i, row := range heroSigilRows {
-		sigilLines[i] = sigilStyle.Render(row)
+	sigil := lipgloss.NewStyle().Foreground(theme.Copper).Bold(true).Render(brandCompactSigil)
+	greet := lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render(fmt.Sprintf("Welcome back, %s!", m.operatorName))
+	div := lipgloss.NewStyle().Foreground(theme.Slate).Render(" │ ")
+
+	makeStatus := func(compact bool) string {
+		if m.streaming {
+			return m.spinner.View() + " " +
+				lipgloss.NewStyle().Foreground(theme.CopperLight).Bold(true).Render("Vraxter is Thinking...")
+		}
+		if m.lastErr != nil {
+			return lipgloss.NewStyle().Foreground(theme.LedCrimson).Bold(true).Render("● ") +
+				lipgloss.NewStyle().Foreground(theme.Stone).Render("Daemon Degraded")
+		}
+		if compact {
+			return lipgloss.NewStyle().Foreground(theme.LedEmerald).Bold(true).Render("● ") +
+				lipgloss.NewStyle().Foreground(theme.Stone).Render("Ready · Zero-Egress")
+		}
+		return lipgloss.NewStyle().Foreground(theme.LedEmerald).Bold(true).Render("━ ● ") +
+			lipgloss.NewStyle().Foreground(theme.Stone).Render("System Ready · Zero-Egress")
 	}
-	sigilCol := lipgloss.NewStyle().Width(sigilW).Render(strings.Join(sigilLines, "\n"))
 
-	var statusLine string
-	if m.streaming {
-		statusLine = lipgloss.NewStyle().Foreground(theme.LedAmber).Bold(true).Render("━ ● ") +
-			m.spinner.View() + " " +
-			lipgloss.NewStyle().Foreground(theme.CopperSpecular).Bold(true).Render("Vraxter is Thinking...")
-	} else if m.lastErr != nil {
-		statusLine = lipgloss.NewStyle().Foreground(theme.LedCrimson).Bold(true).Render("━ ● Daemon Link Degraded")
-	} else {
-		statusLine = lipgloss.NewStyle().Foreground(theme.LedEmerald).Bold(true).Render("━ ● System Ready") +
-			lipgloss.NewStyle().Foreground(theme.Ash).Render(" | Zero-Egress")
-	}
-
-	idLines := []string{
-		lipgloss.NewStyle().Foreground(theme.CopperSpecular).Bold(true).Render("SOVEREIGN EXECUTION-TRUST KERNEL"),
-		lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render(fmt.Sprintf("Welcome back, %s!", m.operatorName)),
-		lipgloss.NewStyle().Foreground(theme.Ash).Render("Session: " + shortID(m.activeSessionID, "detached (run /new)")),
-		lipgloss.NewStyle().Foreground(theme.Stone).Render("Scope:   " + m.scope.TenantID + " / " + defaultDash(m.scope.VerticalID)),
-		"",
-		statusLine,
-	}
-	idCol := lipgloss.NewStyle().Width(idW).Render(strings.Join(idLines, "\n"))
-
-	divider := lipgloss.NewStyle().Foreground(theme.CopperLine).
-		Render(strings.TrimSuffix(strings.Repeat("│\n", len(heroSigilRows)), "\n"))
-
-	cmdSt := lipgloss.NewStyle().Foreground(theme.CopperLight).Bold(true)
-	descSt := lipgloss.NewStyle().Foreground(theme.Stone)
-	metaSt := lipgloss.NewStyle().Foreground(theme.Ash)
-	sapSt := lipgloss.NewStyle().Foreground(theme.SapphireBright)
-
-	engineSummary := "Deterministic Fast-Path (0 LLM tokens)"
+	engineLabel := lipgloss.NewStyle().Foreground(theme.LedEmerald).Render("Deterministic Fast-Path") +
+		lipgloss.NewStyle().Foreground(theme.CopperLight).Render(" [0 tok]")
 	if m.metrics.Mode == "cognitive" {
-		engineSummary = fmt.Sprintf("%s/%s · Circuit: %s", defaultDash(m.metrics.Provider), defaultDash(m.metrics.Model), defaultDash(m.metrics.CircuitState))
+		engineLabel = lipgloss.NewStyle().Foreground(theme.LedEmerald).Render(defaultDash(m.metrics.Provider)+"/"+defaultDash(m.metrics.Model)) +
+			lipgloss.NewStyle().Foreground(theme.CopperLight).Render(" ["+defaultDash(m.metrics.CircuitState)+"]")
 	}
 
-	rightLines := []string{
-		lipgloss.NewStyle().Foreground(theme.Copper).Bold(true).Render("TIPS FOR GETTING STARTED & ACTIVE ROUTING"),
-		cmdSt.Render("/plan <task>") + descSt.Render("  Signed .VRX strategy (PlanGate)"),
-		cmdSt.Render("/audit") + descSt.Render("        Verify Ed25519 hash-chain & dual sink"),
-		cmdSt.Render("/topo [node]") + descSt.Render("  Inspect TopologyStore & Blast Radius"),
-		metaSt.Render("Vault: ") + sapSt.Render("SQLite WAL + AES-256-GCM") +
-			metaSt.Render(" · NetShield: ") + lipgloss.NewStyle().Foreground(theme.LedEmerald).Render("Zero-DNS"),
-		metaSt.Render("Engine: ") + descSt.Render(engineSummary),
-	}
-	rightCol := lipgloss.NewStyle().Width(rightW).Render(strings.Join(rightLines, "\n"))
+	left := sigil + "  " + greet + div + makeStatus(false)
+	right := lipgloss.NewStyle().Foreground(theme.Ash).Render("Active: ") + engineLabel +
+		div + lipgloss.NewStyle().Foreground(theme.Ash).Render("SQLite AES-256-GCM")
 
-	combined := lipgloss.JoinHorizontal(lipgloss.Top, sigilCol, "  ", idCol, " ", divider, " ", rightCol)
-	return solidBox(combined, theme.HexTitaniumDark, theme.HexCopperLineStrong, width, 2)
+	if lipgloss.Width(left)+lipgloss.Width(right)+2 > innerW {
+		left = sigil + " " + greet + div + makeStatus(true)
+		right = lipgloss.NewStyle().Foreground(theme.Ash).Render("Active: ") + engineLabel +
+			div + lipgloss.NewStyle().Foreground(theme.Ash).Render("AES-256-GCM")
+	}
+
+	var body string
+	if lipgloss.Width(left)+lipgloss.Width(right)+2 <= innerW {
+		body = joinHorizontalGap(left, right, theme.HexObsidian, innerW)
+	} else {
+		body = left + "\n" + right
+	}
+	hero := solidBox(body, theme.HexObsidian, theme.HexCopperLine, boxW, 1)
+	return insetSurface(hero, theme.HexTuiBg, width, margin)
 }
 
-func formatTransportLabel(client *rpc.Client) string {
+func outerGutter(width int) int {
+	if width >= 100 {
+		return 2
+	}
+	return 1
+}
+
+func formatTransportLabel(client *rpc.Client, maxWidth int) string {
 	if client == nil {
 		return "DISCONNECTED"
 	}
 	ep := client.Endpoint()
+	var prefix, body string
 	switch client.Transport() {
 	case rpc.TransportUDS:
-		trimmed := strings.TrimPrefix(ep, "unix://")
-		if len(trimmed) > 34 {
-			trimmed = "…" + trimmed[len(trimmed)-33:]
-		}
-		return "UDS: " + trimmed
+		prefix = "UDS: "
+		body = strings.TrimPrefix(ep, "unix://")
 	case rpc.TransportMTLS:
-		return "mTLS 1.3: " + strings.TrimPrefix(ep, "mtls://")
+		prefix = "mTLS 1.3: "
+		body = strings.TrimPrefix(ep, "mtls://")
 	default:
-		return "LOCAL: " + ep
+		prefix = "LOCAL: "
+		body = ep
 	}
+	budget := max(maxWidth-len(prefix), 8)
+	if len(body) > budget {
+		body = "…" + body[len(body)-(budget-1):]
+	}
+	return prefix + body
 }
 
 func isolationBadge(mode string) (label, fgHex, bgHex string) {

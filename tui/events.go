@@ -49,6 +49,9 @@ func (m *Model) handleSnapshot(msg snapshotMsg) {
 	}
 	m.updateTokenTarget()
 	m.syncLayout()
+	if len(m.entries) == 0 {
+		m.rebuildViewport(false)
+	}
 }
 
 func (m *Model) handleConverseProgress(msg converseProgressMsg) tea.Cmd {
@@ -66,14 +69,10 @@ func (m *Model) handleConverseProgress(msg converseProgressMsg) tea.Cmd {
 
 	switch ev.GetStage() {
 	case "plan_ready", "awaiting_plan_approval":
-		if ev.GetPlan() != nil {
-			m.appendEntry(feedEntry{
-				Kind:      entryStrategy,
-				Timestamp: time.Now(),
-				Plan:      ev.GetPlan(),
-			})
+		if p := ev.GetPlan(); p != nil && len(p.GetSteps()) > 0 {
+			m.upsertStrategyEntry(p)
 			if ev.GetStage() == "awaiting_plan_approval" {
-				m.activateHITLFromPlan(ev.GetPlan())
+				m.activateHITLFromPlan(p)
 			}
 		}
 	case "step_started":
@@ -103,13 +102,7 @@ func (m *Model) handleConverseDone(msg converseDoneMsg) {
 	m.streamStage = ""
 	m.metrics.ActiveRunners = 0
 	if msg.err != nil {
-		m.appendEntry(feedEntry{
-			Kind:      entryNotice,
-			Author:    "CONVERSE ERROR",
-			Body:      msg.err.Error(),
-			Severity:  "error",
-			Timestamp: time.Now(),
-		})
+		m.appendEntry(feedEntry{Kind: entryNotice, Author: "CONVERSE ERROR", Body: msg.err.Error(), Severity: "error", Timestamp: time.Now()})
 		m.syncLayout()
 		return
 	}
@@ -120,7 +113,7 @@ func (m *Model) handleConverseDone(msg converseDoneMsg) {
 	if msg.resp.GetSessionId() != "" {
 		m.activeSessionID = msg.resp.GetSessionId()
 	}
-	if msg.resp.GetAssistantMessage() != "" {
+	if msg.resp.GetAssistantMessage() != "" && (m.activeHITL == nil || !m.activeHITL.IsPlan) {
 		m.appendEntry(feedEntry{
 			Kind:      entrySupervisor,
 			Author:    "supervisor",
@@ -142,10 +135,17 @@ func (m *Model) handleConverseDone(msg converseDoneMsg) {
 			m.metrics.PeakWasmMemBytes = a.GetPeakMemoryBytes()
 		}
 	}
-	if len(msg.resp.GetPendingApprovals()) > 0 {
+	if p := msg.resp.GetPlan(); p != nil && len(p.GetSteps()) > 0 {
+		m.upsertStrategyEntry(p)
+	}
+	if len(msg.resp.GetPendingApprovals()) > 0 && m.activeHITL == nil {
 		m.activateHITLFromTicket(msg.resp.GetPendingApprovals()[0])
-	} else if msg.resp.GetPlan() != nil && strings.EqualFold(msg.resp.GetPlan().GetStatus(), "pending") {
-		m.activateHITLFromPlan(msg.resp.GetPlan())
+	} else if p := msg.resp.GetPlan(); p != nil && m.activeHITL == nil && (strings.EqualFold(p.GetStatus(), "pending") || strings.EqualFold(p.GetStatus(), "pending_confirmation")) {
+		m.activateHITLFromPlan(p)
+	}
+	if m.activeHITL == nil && !m.inspectorOpen {
+		m.focus = focusComposer
+		_ = m.composer.Focus()
 	}
 	m.syncLayout()
 }
@@ -155,13 +155,7 @@ func (m *Model) handleApprovalResolved(msg approvalResolvedMsg) {
 	m.focus = focusComposer
 	_ = m.composer.Focus()
 	if msg.err != nil {
-		m.appendEntry(feedEntry{
-			Kind:      entryNotice,
-			Author:    "APPROVAL ERROR",
-			Body:      msg.err.Error(),
-			Severity:  "error",
-			Timestamp: time.Now(),
-		})
+		m.appendEntry(feedEntry{Kind: entryNotice, Author: "APPROVAL ERROR", Body: msg.err.Error(), Severity: "error", Timestamp: time.Now()})
 		m.syncLayout()
 		return
 	}
@@ -296,14 +290,13 @@ func (m *Model) activateHITLFromPlan(p *vraxterv1.ExecutionPlan) {
 		Identifier:  p.GetPlanId(),
 		Capability:  fmt.Sprintf("%d planned steps (PlanGate)", len(p.GetSteps())),
 		ActionHash:  p.GetPlanHash(),
-		Target:      ".VRX ExecutionPlan",
+		Target:      "ExecutionPlan",
 		RequestedBy: "supervisor",
 		Rationale:   defaultDash(p.GetSummary()),
 	}
 	m.activeHITL = h
 	m.decisionIdx = decisionAccept
 	m.focus = focusDecision
-	m.appendEntry(feedEntry{Kind: entryHITL, Timestamp: time.Now(), HITL: h})
 	m.syncLayout()
 }
 
@@ -325,7 +318,7 @@ func (m *Model) resolveActiveHITL(approved bool, reason string) tea.Cmd {
 		m.streamID++
 		m.streaming = true
 		m.streamStartedAt = time.Now()
-		m.streamStage = "resolving .VRX ExecutionPlan..."
+		m.streamStage = "resolving Execution Plan..."
 		m.metrics.ActiveRunners = max(len(h.Plan.GetSteps()), 1)
 		m.syncLayout()
 		return tea.Batch(

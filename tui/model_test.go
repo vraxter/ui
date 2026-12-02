@@ -307,20 +307,20 @@ func TestSurfacePrimitivesNoBleedAndMarkdownChroma(t *testing.T) {
 	}
 
 	box := solidBox("line1\nline2", theme.HexTitaniumDark, theme.HexCopperLineStrong, 32, 1)
-	if !strings.Contains(box, "╭") || !strings.Contains(box, "╰") {
-		t.Fatalf("solidBox missing rounded borders")
+	if !strings.Contains(box, "┌") || !strings.Contains(box, "└") {
+		t.Fatalf("solidBox missing architectural borders")
 	}
 	acc := leftAccent("row1\nrow2", theme.HexVraxterBlockBg, theme.HexCopperSpecular, 28)
 	if !strings.Contains(acc, "┃") {
 		t.Fatalf("leftAccent missing vertical accent rail")
 	}
-	if bar := quotaBar(0.5, 4); lipgloss.Width(bar) != 4 || bar != "▰▰▱▱" {
+	if bar := quotaBar(0.5, 4); lipgloss.Width(bar) != 4 || bar != "██░░" {
 		t.Fatalf("quotaBar(0.5, 4) = %q (width=%d)", bar, lipgloss.Width(bar))
 	}
-	if bar0 := quotaBar(0, 4); bar0 != "▱▱▱▱" {
+	if bar0 := quotaBar(0, 4); bar0 != "░░░░" {
 		t.Fatalf("quotaBar(0) = %q", bar0)
 	}
-	if bar1 := quotaBar(1, 4); bar1 != "▰▰▰▰" {
+	if bar1 := quotaBar(1, 4); bar1 != "████" {
 		t.Fatalf("quotaBar(1) = %q", bar1)
 	}
 	if sb := renderScrollbar(5, 0.5, 50, 10); len(strings.Split(sb, "\n")) != 5 {
@@ -332,7 +332,7 @@ func TestSurfacePrimitivesNoBleedAndMarkdownChroma(t *testing.T) {
 
 	md := "# Compliance Report\n\nChecked `tls-cert-audit`.\n\n```go\npackage main\nfunc main() { _ = 42 }\n```\n"
 	rendered := stripANSI(renderMarkdown(md, 64))
-	for _, want := range []string{"Compliance Report", "GO", "CHROMA // VRAXTER", "package"} {
+	for _, want := range []string{"Compliance Report", "go", "2 lines", "[COPY]", "package"} {
 		if !strings.Contains(rendered, want) {
 			t.Errorf("renderMarkdown missing %q in:\n%s", want, rendered)
 		}
@@ -410,12 +410,24 @@ func TestWorkstationProportionsHeroInspectorAndAutocomplete(t *testing.T) {
 	if !strings.Contains(vRoom, "COLLABORATIVE ROOM") || !strings.Contains(vRoom, "local-admin") {
 		t.Errorf("ROOM tab missing expected participant/RBAC details:\n%s", vRoom)
 	}
-	// Mouse click on 3rd tab (SYS & QUOTA), then 1st & 2nd tabs
-	u, _ = m.Update(tea.MouseClickMsg{X: leftW + 2, Y: 5, Button: tea.MouseLeft})
-	m = u.(Model)
-	u, _ = m.Update(tea.MouseClickMsg{X: leftW + rightW/2, Y: 5, Button: tea.MouseLeft})
-	m = u.(Model)
-	u, _ = m.Update(tea.MouseClickMsg{X: leftW + rightW - 2, Y: 5, Button: tea.MouseLeft})
+	// Exact 1-column mouse click hit-testing on all 3 borderless elevated Inspector tabs at 120x38 AND maximized 220x55
+	for _, size := range [][2]int{{120, 38}, {220, 55}} {
+		u, _ = m.Update(tea.WindowSizeMsg{Width: size[0], Height: size[1]})
+		m = u.(Model)
+		inspX, inspY, inspW, _ := m.inspectorBounds()
+		ranges := inspectorTabRanges(inspX, max(inspW-2, 20))
+		tabY := inspY
+		for idx, wantTab := range []inspectorTab{tabTopo, tabRoom, tabSysQuota} {
+			midX := (ranges[idx][0] + ranges[idx][1]) / 2
+			u, _ = m.Update(tea.MouseClickMsg{X: midX, Y: tabY, Button: tea.MouseLeft})
+			m = u.(Model)
+			if m.inspectorTab != wantTab {
+				t.Errorf("size %dx%d click at (%d,%d) expected tab %v, got %v (ranges=%v)", size[0], size[1], midX, tabY, wantTab, m.inspectorTab, ranges)
+			}
+		}
+	}
+	// Restore 120x38 for remaining assertions
+	u, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 38})
 	m = u.(Model)
 	if m.inspectorTab != tabSysQuota || !strings.Contains(stripANSI(m.View().Content), "TOKEN WINDOW BUDGET") {
 		t.Errorf("mouse click did not focus SYS & QUOTA tab (tab=%v)", m.inspectorTab)
@@ -500,7 +512,7 @@ func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
 		t.Fatalf("expected active HITL ticket from snapshot")
 	}
 	hitlView := stripANSI(m.View().Content)
-	for _, want := range []string{"MANUAL EXECUTION APPROVAL REQUIRED", "AWAITING APPROVAL", "ACCEPT / PROCEED"} {
+	for _, want := range []string{"MANUAL EXECUTION APPROVAL REQUIRED", "AWAITING APPROVAL", "[+] ACCEPT [ENTER]"} {
 		if !strings.Contains(hitlView, want) {
 			t.Errorf("HITL view missing %q", want)
 		}
@@ -513,7 +525,7 @@ func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
 	m = u.(Model)
 	u, _ = m.Update(tea.MouseClickMsg{X: 70, Y: m.height - 2, Button: tea.MouseLeft})
 	m = u.(Model)
-	if !m.amending || !strings.Contains(stripANSI(m.View().Content), "▸ FEEDBACK:") {
+	if !m.amending || !strings.Contains(stripANSI(m.View().Content), "> FEEDBACK:") {
 		t.Fatalf("expected AMEND feedback sub-input")
 	}
 	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
@@ -563,8 +575,11 @@ func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
 		t.Fatalf("expected pending ExecutionPlan HITL after plan_first stream")
 	}
 	planView := stripANSI(m.View().Content)
-	if !strings.Contains(planView, ".VRX IMPLEMENTATION STRATEGY") {
-		t.Errorf("expected .VRX Strategy Card in view:\n%s", planView)
+	if !strings.Contains(planView, "EXECUTION PLAN") || !strings.Contains(planView, "PLANGATE") {
+		t.Errorf("expected Execution Plan panel in view:\n%s", planView)
+	}
+	if strings.Count(planView, "EXECUTION PLAN") != 1 {
+		t.Errorf("expected single deduplicated Execution Plan panel, found %d", strings.Count(planView, "EXECUTION PLAN"))
 	}
 
 	// Approve plan via mouse click on ACCEPT button -> runs ResolvePlan stream
@@ -581,10 +596,22 @@ func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
 		SessionId: "sess-001", Message: "check tls certs", PlanMode: "auto",
 	}, m.streamID))
 	fullView := stripANSI(m.View().Content)
-	for _, want := range []string{"SANDBOX PRE-FLIGHT", "Ed25519 Signature", "Audit Complete", "Ed25519)"} {
+	for _, want := range []string{"WASM PRE-FLIGHT", "Ed25519 VERIFIED", "Audit Complete", "[COPY]", "· Ed25519"} {
 		if !strings.Contains(fullView, want) {
 			t.Errorf("expected post-converse view to contain %q in:\n%s", want, fullView)
 		}
+	}
+	// Clicking the rendered [COPY] code pill copies the snippet directly to clipboard
+	if len(m.codeCopyTargets) == 0 {
+		t.Fatalf("expected indexed codeCopyTarget for rendered JSON snippet")
+	}
+	tgt := m.codeCopyTargets[len(m.codeCopyTargets)-1]
+	clickX := outerGutter(max(m.width, 48)) + (tgt.x0+tgt.x1)/2
+	clickY := m.workspaceOriginY() + (tgt.row - m.viewport.YOffset())
+	u, copyCodeCmd := m.Update(tea.MouseClickMsg{X: clickX, Y: clickY, Button: tea.MouseLeft})
+	m = u.(Model)
+	if copyCodeCmd == nil || !m.sel.isEmpty() {
+		t.Errorf("clicking code [COPY] pill at (%d,%d) should trigger clipboard copy without starting selection (cmd=%v, selEmpty=%v)", clickX, clickY, copyCodeCmd != nil, m.sel.isEmpty())
 	}
 
 	// 5. InspectSkill RPC + Telemetry stream + spring animations + mouse wheel + PgUp/PgDn + Shift+Enter newline + refreshTick + /clear + /quit
@@ -691,7 +718,7 @@ func TestNegativePathsAndErrorSurfaces(t *testing.T) {
 	_ = m.dispatchInput("/approve")
 	_ = m.dispatchInput("/plan")
 	// Formatters edge coverage
-	if formatTransportLabel(nil) != "DISCONNECTED" {
+	if formatTransportLabel(nil, 40) != "DISCONNECTED" {
 		t.Errorf("expected DISCONNECTED for nil client")
 	}
 	if formatBytes(2<<20) != "2.00 MiB" || formatBytes(4<<10) != "4.0 KiB" || formatBytes(99) != "99 B" {
@@ -714,8 +741,8 @@ func TestComposerTypingVirtualCursorAndZeroBrokenGlyphs(t *testing.T) {
 	if !m.composer.Focused() {
 		t.Fatal("composer must be focused immediately from NewModel")
 	}
-	if !m.composer.VirtualCursor() {
-		t.Fatal("composer must enable virtual cursor")
+	if m.composer.VirtualCursor() {
+		t.Fatal("composer must use Bubble Tea v2 native hardware cursor to avoid white block on maximize")
 	}
 
 	u, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 38})
@@ -735,32 +762,83 @@ func TestComposerTypingVirtualCursorAndZeroBrokenGlyphs(t *testing.T) {
 	rawView := m.View().Content
 	plainView := stripANSI(rawView)
 
-	// Verify typed text, empty-viewport Telemetry Quick Launch card, and geometric XX sigil
+	// Verify typed text, empty-viewport Telemetry Quick Launch card, Eclipse Singularity sigil & essential rail
 	for _, want := range []string{
 		"hello",
-		"▸ ",
-		`\    /\    /`,
-		"// WORKSTATION TELEMETRY & QUICK LAUNCH",
+		"> ",
+		"═(●)═",
+		"─●─ WORKSTATION TELEMETRY & QUICK LAUNCH",
 		"KERNEL STATE",
 		"OPERATIVE COMMANDS",
-		"Shift+ENTER NEWLINE",
+		"^B INSPECTOR",
 	} {
 		if !strings.Contains(plainView, want) {
 			t.Errorf("View missing expected content %q", want)
 		}
 	}
 
-	// Verify visible CopperSpecular (#F7D4B2) on Void (#07080A) virtual cursor block is present
-	hasCursor := strings.Contains(rawView, bgSeq(theme.HexCopperSpecular)) &&
-		strings.Contains(rawView, fgSeq(theme.HexVoid))
-	if !hasCursor {
-		t.Errorf("View missing visible CopperSpecular/Void virtual cursor ANSI sequence; composer view=%q", m.composer.View())
+	// Verify Bubble Tea v2 native hardware bar cursor (no white virtual block on maximize)
+	v := m.View()
+	if v.Cursor == nil || v.Cursor.Shape != tea.CursorBar || v.Cursor.X <= 0 || v.Cursor.Y <= 0 {
+		t.Errorf("expected active native tea.CursorBar at composer caret, got %+v", v.Cursor)
 	}
 
-	// Strictly zero broken Windows Terminal glyphs (❯, ↵, or any Braille U+2800..U+28FF)
+	// Verify live drag-selection highlights text and extracts clean clipboard text + F2 toggle
+	vpY := m.workspaceOriginY() + 2
+	u, _ = m.Update(tea.MouseClickMsg{X: 4, Y: vpY, Button: tea.MouseLeft})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseMotionMsg{X: 36, Y: vpY + 1, Button: tea.MouseLeft})
+	m = u.(Model)
+	if m.sel.isEmpty() || !strings.Contains(m.View().Content, bgSeq(theme.HexCopperDeep)) {
+		t.Errorf("expected live drag-selection highlight in viewport")
+	}
+	u, relCmd := m.Update(tea.MouseReleaseMsg{X: 36, Y: vpY + 1, Button: tea.MouseLeft})
+	m = u.(Model)
+	if relCmd == nil {
+		t.Errorf("expected clipboard copy command on mouse drag release")
+	}
+	// F2 toggles native terminal MouseModeNone cleanly
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	m = u.(Model)
+	if m.View().MouseMode != tea.MouseModeNone {
+		t.Errorf("expected F2 to switch to tea.MouseModeNone for native terminal selection")
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyF2})
+	m = u.(Model)
+	if m.View().MouseMode != tea.MouseModeCellMotion {
+		t.Errorf("expected second F2 to restore tea.MouseModeCellMotion")
+	}
+
+	// Verify keyboard & mouse text selection inside the Input composer (Ctrl+A, Ctrl+C copy without quitting)
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	m = u.(Model)
+	if m.inputSel.isEmpty() || m.inputSel.selectedText(m.composer.Value()) != "hello" {
+		t.Errorf("expected Ctrl+A to select full composer text 'hello', got %q", m.inputSel.selectedText(m.composer.Value()))
+	}
+	if !strings.Contains(m.View().Content, bgSeq(theme.HexCopperDeep)) {
+		t.Errorf("expected CopperDeep selection highlight inside composer")
+	}
+	u, copyCmd := m.Update(tea.KeyPressMsg{Code: 'c', Mod: tea.ModCtrl})
+	m = u.(Model)
+	if m.quitting || copyCmd == nil {
+		t.Errorf("expected Ctrl+C with active input selection to copy instead of quitting (quitting=%v)", m.quitting)
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	m = u.(Model)
+	if m.composer.Value() != "" {
+		t.Errorf("expected Backspace on selected input text to clear composer, got %q", m.composer.Value())
+	}
+
+	// Strictly zero Windows Terminal [?]-prone glyphs (❯, ↵, ▱, ▰, ↳, ✓, ▸, ▪, ◆, or Braille)
 	for _, r := range plainView {
-		if r == '❯' || r == '↵' || (r >= 0x2800 && r <= 0x28FF) {
+		if strings.ContainsRune("❯↵▱▰↳✓▸▪◆", r) || (r >= 0x2800 && r <= 0x28FF) {
 			t.Errorf("View contains forbidden Windows-broken glyph %q (U+%04X)", r, r)
+		}
+	}
+	// Strictly never overflow viewport width (prevents line-wrap distortion in Windows Terminal)
+	for idx, ln := range strings.Split(plainView, "\n") {
+		if w := lipgloss.Width(ln); w > 120 {
+			t.Errorf("line %d overflowed viewport width: %d > 120 (%q)", idx+1, w, ln)
 		}
 	}
 }
@@ -777,5 +855,134 @@ func drainStream(t *testing.T, m *Model, startCmd tea.Cmd) {
 		if _, done := sub.(converseDoneMsg); done {
 			break
 		}
+	}
+}
+
+func TestSelectionCopyAndInputEditingCoverage(t *testing.T) {
+	t.Parallel()
+	srv := &fakeWorkstationServer{auditValid: true}
+	cli := newFakeClient(t, srv)
+
+	m := NewModel(context.Background(), cli, Options{Client: cli, OperatorName: "Diego"})
+	u, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 38})
+	m = u.(Model)
+
+	// 1. Ctrl+Y on empty feed shows toast without panic
+	u, cmd := m.Update(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+	m = u.(Model)
+	if cmd != nil || m.activeCopyToast() == "" {
+		t.Fatalf("expected empty-feed Ctrl+Y toast")
+	}
+
+	// 2. Append assistant reply with fenced code and test /copy, /copy code, Ctrl+Y, and clipboardCopiedMsg
+	m.appendEntry(feedEntry{
+		Kind:      entrySupervisor,
+		Author:    "supervisor",
+		Timestamp: time.Now(),
+		Body:      "Summary line.\n\n```yaml\nmode: airgap\n```",
+	})
+	if got := m.latestAssistantText(false); !strings.Contains(got, "Summary line.") {
+		t.Fatalf("latestAssistantText(false) = %q", got)
+	}
+	if got := m.latestAssistantText(true); got != "mode: airgap" {
+		t.Fatalf("latestAssistantText(true) = %q", got)
+	}
+	if c := m.dispatchInput("/copy"); c == nil {
+		t.Fatalf("expected /copy to return clipboard cmd")
+	}
+	if c := m.dispatchInput("/copy code"); c == nil {
+		t.Fatalf("expected /copy code to return clipboard cmd")
+	}
+	u, ctrlYCmd := m.Update(tea.KeyPressMsg{Code: 'y', Mod: tea.ModCtrl})
+	m = u.(Model)
+	if ctrlYCmd == nil {
+		t.Fatalf("expected Ctrl+Y to return clipboard cmd")
+	}
+	u, _ = m.Update(clipboardCopiedMsg{chars: 12})
+	m = u.(Model)
+	if !strings.Contains(m.activeCopyToast(), "Copied 12 chars") || !strings.Contains(stripANSI(m.View().Content), "Copied 12 chars") {
+		t.Fatalf("expected emerald copy toast in rail, got %q", m.activeCopyToast())
+	}
+	u, _ = m.Update(clipboardCopiedMsg{chars: 7, err: errors.New("headless")})
+	m = u.(Model)
+	if !strings.Contains(m.activeCopyToast(), "OSC52") {
+		t.Fatalf("expected OSC52 fallback toast, got %q", m.activeCopyToast())
+	}
+
+	// 3. Input selection via Shift+Arrows/Home/End, typing replacement, Ctrl+X, Esc/Left/Right, and mouse drag
+	m.composer.SetValue("alpha beta")
+	setComposerCaret(&m.composer, 5)
+	for _, msg := range []tea.KeyPressMsg{
+		{Code: tea.KeyRight, Mod: tea.ModShift},
+		{Code: tea.KeyRight, Mod: tea.ModShift},
+		{Code: tea.KeyLeft, Mod: tea.ModShift},
+		{Code: tea.KeyEnd, Mod: tea.ModShift},
+		{Code: tea.KeyHome, Mod: tea.ModShift},
+	} {
+		u, _ = m.Update(msg)
+		m = u.(Model)
+	}
+	if m.inputSel.isEmpty() {
+		t.Fatalf("expected active input selection after Shift+Home")
+	}
+	// Right clears selection and jumps to end; Esc clears selection; typing replaces selection; Ctrl+X cuts
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyRight})
+	m = u.(Model)
+	if !m.inputSel.isEmpty() {
+		t.Fatalf("expected Right arrow to collapse selection")
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: tea.KeyEscape})
+	m = u.(Model)
+	if !m.inputSel.isEmpty() {
+		t.Fatalf("expected Esc to clear input selection")
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	m = u.(Model)
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'z', Text: "zeta"})
+	m = u.(Model)
+	if m.composer.Value() != "zeta" {
+		t.Fatalf("expected typing over selection to replace with 'zeta', got %q", m.composer.Value())
+	}
+	u, _ = m.Update(tea.KeyPressMsg{Code: 'a', Mod: tea.ModCtrl})
+	m = u.(Model)
+	u, cutCmd := m.Update(tea.KeyPressMsg{Code: 'x', Mod: tea.ModCtrl})
+	m = u.(Model)
+	if cutCmd == nil || m.composer.Value() != "" {
+		t.Fatalf("expected Ctrl+X to cut selection and return copy cmd")
+	}
+
+	// 4. Mouse click + drag + release inside composer input shelf
+	m.composer.SetValue("line one\nline two")
+	m.syncLayout()
+	inY := m.height - 3
+	u, _ = m.Update(tea.MouseClickMsg{X: 8, Y: inY, Button: tea.MouseLeft})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseMotionMsg{X: 15, Y: inY, Button: tea.MouseLeft})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseReleaseMsg{X: 15, Y: inY, Button: tea.MouseLeft})
+	m = u.(Model)
+	if m.inputSel.isEmpty() {
+		t.Fatalf("expected non-empty inputSel after dragging inside composer")
+	}
+	// Empty click+release in viewport clears selection cleanly
+	vpY := m.workspaceOriginY() + 1
+	u, _ = m.Update(tea.MouseClickMsg{X: 4, Y: vpY, Button: tea.MouseLeft})
+	m = u.(Model)
+	u, _ = m.Update(tea.MouseReleaseMsg{X: 4, Y: vpY, Button: tea.MouseLeft})
+	m = u.(Model)
+	if !m.sel.isEmpty() {
+		t.Fatalf("expected zero-width click in viewport to clear selection")
+	}
+	// Reverse selection order check & clampInt bounds check
+	rev := textSelection{active: true, anchor: textPos{row: 2, col: 5}, end: textPos{row: 1, col: 2}}
+	s, f := rev.ordered()
+	if s.row != 1 || f.row != 2 || clampInt(-5, 0, 10) != 0 || clampInt(99, 0, 10) != 10 {
+		t.Fatalf("unexpected ordered/clampInt results")
+	}
+	revIn := inputSelection{active: true, anchor: 6, end: 2}
+	if a, b := revIn.ordered(); a != 2 || b != 6 {
+		t.Fatalf("unexpected inputSelection.ordered: %d,%d", a, b)
 	}
 }

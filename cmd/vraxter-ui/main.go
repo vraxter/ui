@@ -34,6 +34,7 @@ func execute(ctx context.Context, args []string, stderr io.Writer) error {
 
 	var (
 		addr       string
+		uds        string
 		endpoint   string
 		tenant     string
 		vertical   string
@@ -45,6 +46,7 @@ func execute(ctx context.Context, args []string, stderr io.Writer) error {
 		refresh    time.Duration
 	)
 	fs.StringVar(&addr, "addr", envOrDefault("VRAXTER_ADDR", ""), "vraxterd address (unix:///..., socket path, or host:port / mtls://host:port)")
+	fs.StringVar(&uds, "uds", "", "alias for --addr (local UDS socket path)")
 	fs.StringVar(&endpoint, "endpoint", "", "alias for --addr (unix:///... or mtls://host:port)")
 	fs.StringVar(&tenant, "tenant", envOrDefault("VRAXTER_TENANT", rpc.DefaultTenantID), "Target tenant ID")
 	fs.StringVar(&vertical, "vertical", envOrDefault("VRAXTER_VERTICAL", ""), "Target vertical ID")
@@ -60,6 +62,9 @@ func execute(ctx context.Context, args []string, stderr io.Writer) error {
 	}
 
 	rawAddr := strings.TrimSpace(addr)
+	if rawAddr == "" {
+		rawAddr = strings.TrimSpace(uds)
+	}
 	if rawAddr == "" {
 		rawAddr = strings.TrimSpace(endpoint)
 	}

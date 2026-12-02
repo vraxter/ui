@@ -19,7 +19,7 @@ type autocompleteItem struct {
 var slashCatalog = []autocompleteItem{
 	{Token: "/help", Description: "Show command & keyboard shortcut overlay", Insert: "/help"},
 	{Token: "/?", Description: "Show command & keyboard shortcut overlay", Insert: "/?"},
-	{Token: "/plan", Description: "Request .VRX plan via ConverseStream (plan_first)", Insert: "/plan "},
+	{Token: "/plan", Description: "Generate signed Execution Plan (PlanGate)", Insert: "/plan "},
 	{Token: "/approve", Description: "Approve active HITL ticket or pending ExecutionPlan", Insert: "/approve"},
 	{Token: "/accept", Description: "Alias for /approve", Insert: "/accept"},
 	{Token: "/reject", Description: "Reject active HITL ticket or pending ExecutionPlan", Insert: "/reject"},
@@ -28,6 +28,7 @@ var slashCatalog = []autocompleteItem{
 	{Token: "/topo", Description: "Open [1] TOPO inspector & query Blast Radius", Insert: "/topo "},
 	{Token: "/session", Description: "Attach to an existing collaborative session by ID", Insert: "/session "},
 	{Token: "/new", Description: "Create a new encrypted session via SessionService", Insert: "/new "},
+	{Token: "/copy", Description: "Copy latest Vraxter output (or /copy code) to clipboard", Insert: "/copy"},
 	{Token: "/clear", Description: "Clear local transcript view", Insert: "/clear"},
 	{Token: "/quit", Description: "Disconnect and exit Vraxter Workstation", Insert: "/quit"},
 	{Token: "/exit", Description: "Disconnect and exit Vraxter Workstation", Insert: "/exit"},
@@ -111,6 +112,14 @@ func (m *Model) dispatchInput(raw string) tea.Cmd {
 	case "/help", "/?":
 		m.appendEntry(feedEntry{Kind: entryHelp, Timestamp: time.Now()})
 		return nil
+	case "/copy":
+		codeOnly := strings.EqualFold(strings.TrimSpace(arg), "code")
+		txt := m.latestAssistantText(codeOnly)
+		if txt == "" {
+			m.setCopyToast("Nothing to copy yet")
+			return nil
+		}
+		return copyToClipboardCmd(txt)
 	case "/clear":
 		m.entries = nil
 		m.rebuildViewport(true)
