@@ -6,7 +6,6 @@ import (
 
 	"charm.land/lipgloss/v2"
 
-	vraxterv1 "github.com/vraxter/core/pkg/api/v1"
 	"github.com/vraxter/ui/theme"
 )
 
@@ -118,81 +117,6 @@ func thinLeftGuide(content, bgHex, guideHex string, width int) string {
 		out[i] = bg + gFg + "│" + bg + "  " + rewriteSGRBackground(line, bgHex) + bg + pad + " \x1b[0m"
 	}
 	return strings.Join(out, "\n")
-}
-
-// renderStrategyCard renders Sophisticated Kernel's compact inline "stepper"
-// Execution Plan framed only by subtle top and bottom CopperLine hairlines.
-func renderStrategyCard(plan *vraxterv1.ExecutionPlan, width int) string {
-	if plan == nil {
-		return ""
-	}
-	panelBg := theme.HexSpecialistBlockBg // #130F0F muted copper-obsidian
-	innerW := max(width-4, 36)
-
-	title := lipgloss.NewStyle().Foreground(theme.Copper).Bold(true).Render(brandMicroMark+" ") +
-		lipgloss.NewStyle().Foreground(theme.CopperSpecular).Bold(true).Render("EXECUTION PLAN") +
-		lipgloss.NewStyle().Foreground(theme.Ash).Render(" · PLANGATE")
-
-	rawStatus := strings.ToLower(strings.TrimSpace(plan.GetStatus()))
-	stLabel := "AWAITING CONFIRMATION"
-	stColor := theme.HexCopperLight
-	switch rawStatus {
-	case "approved", "executed", "completed":
-		stLabel = strings.ToUpper(rawStatus)
-		stColor = theme.HexLedEmerald
-	case "rejected":
-		stLabel = "REJECTED"
-		stColor = theme.HexLedCrimson
-	case "pending_confirmation", "pending", "":
-		stLabel = "AWAITING CONFIRMATION"
-		stColor = theme.HexCopperLight
-	default:
-		stLabel = strings.ToUpper(strings.ReplaceAll(rawStatus, "_", " "))
-	}
-	statusText := lipgloss.NewStyle().Foreground(lipgloss.Color(stColor)).Bold(true).Render(stLabel)
-	header := joinHorizontalGap(title, statusText, panelBg, innerW)
-
-	rows := []string{header}
-	steps := plan.GetSteps()
-	if len(steps) == 0 {
-		rows = append(rows, "  "+lipgloss.NewStyle().Foreground(theme.Ash).Render("No actions queued"))
-	} else {
-		for i, st := range steps {
-			spec := strings.TrimSpace(st.GetSpecialistId())
-			if spec == "" {
-				spec = "supervisor"
-			}
-			badge := pill(fmt.Sprintf("%02d @%s", i+1, strings.ToUpper(spec)), theme.HexCopperLight, theme.HexVraxterBlockBg, true)
-			tgt := lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render(defaultDash(st.GetTarget()))
-			ratText := defaultDash(st.GetRationale())
-			hitlTag := ""
-			if st.GetRequiresHitl() {
-				hitlTag = "  " + lipgloss.NewStyle().Foreground(theme.LedAmber).Bold(true).Render("[HITL]")
-			}
-			prefix := "  " + badge + "  " + tgt
-			single := prefix + lipgloss.NewStyle().Foreground(theme.Stone).Render(" — "+ratText) + hitlTag
-			if lipgloss.Width(single) <= innerW {
-				rows = append(rows, single)
-			} else {
-				rows = append(rows, prefix+hitlTag)
-				wrapped := lipgloss.NewStyle().Foreground(theme.Stone).Width(max(innerW-6, 20)).Render(ratText)
-				for _, wl := range strings.Split(wrapped, "\n") {
-					rows = append(rows, "      "+wl)
-				}
-			}
-		}
-	}
-	footer := "  " + lipgloss.NewStyle().Foreground(theme.Ash).Render(
-		fmt.Sprintf("ID %s · JCS SHA-256 %s", shortID(plan.GetPlanId(), "-"), shortID(plan.GetPlanHash(), "-")),
-	)
-	rows = append(rows, footer)
-
-	rule := bgSeq(panelBg) + fgSeq(theme.HexCopperLine) + strings.Repeat("─", width) + "\x1b[0m"
-	bodyLines := make([]string, len(rows))
-	for i, r := range rows {
-		bodyLines[i] = paintSurface("  "+r, panelBg, width)
-	}
-	return rule + "\n" + strings.Join(bodyLines, "\n") + "\n" + rule
 }
 
 // renderPreFlightCard renders an ultra-subtle muted WASM pre-flight trace line.

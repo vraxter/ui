@@ -181,6 +181,19 @@ func (m *Model) upsertStrategyEntry(p *vraxterv1.ExecutionPlan) {
 	m.appendEntry(feedEntry{Kind: entryStrategy, Timestamp: time.Now(), Plan: p})
 }
 
+func (m *Model) markInFlightStrategyFailed() {
+	for i := len(m.entries) - 1; i >= 0; i-- {
+		if m.entries[i].Kind == entryStrategy && m.entries[i].Plan != nil {
+			st := strings.ToLower(strings.TrimSpace(m.entries[i].Plan.GetStatus()))
+			if st == "" || st == "pending" || st == "pending_confirmation" || st == "approved" || st == "executing" {
+				m.entries[i].Plan.Status = "failed"
+				m.rebuildViewport(true)
+			}
+			return
+		}
+	}
+}
+
 func (m *Model) stepSprings() {
 	m.scrollPos, m.scrollVel = m.scrollSpring.Update(m.scrollPos, m.scrollVel, m.scrollTarget)
 	targetOff := int(math.Round(m.scrollPos))

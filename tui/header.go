@@ -26,7 +26,7 @@ func (m Model) renderTopBar(width int) string {
 	}
 	led := lipgloss.NewStyle().Foreground(ledColor).Bold(true).Render("━")
 	title := lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render("VRAXTER WORKSTATION")
-	ver := lipgloss.NewStyle().Foreground(theme.Ash).Render(" // TUI v1.0")
+	ver := lipgloss.NewStyle().Foreground(theme.Ash).Render(" // TUI v1.2")
 	sep := lipgloss.NewStyle().Foreground(theme.Slate).Render("  │  ")
 
 	vertical := strings.ToUpper(defaultDash(m.scope.VerticalID))

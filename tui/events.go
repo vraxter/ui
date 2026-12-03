@@ -102,6 +102,12 @@ func (m *Model) handleConverseDone(msg converseDoneMsg) {
 	m.streamStage = ""
 	m.metrics.ActiveRunners = 0
 	if msg.err != nil {
+		m.markInFlightStrategyFailed()
+		if m.activeHITL != nil && m.activeHITL.IsPlan {
+			m.activeHITL = nil
+		}
+		m.focus = focusComposer
+		_ = m.composer.Focus()
 		m.appendEntry(feedEntry{Kind: entryNotice, Author: "CONVERSE ERROR", Body: msg.err.Error(), Severity: "error", Timestamp: time.Now()})
 		m.syncLayout()
 		return
@@ -176,13 +182,7 @@ func (m *Model) handleApprovalResolved(msg approvalResolvedMsg) {
 
 func (m *Model) handleAuditVerified(msg auditVerifiedMsg) {
 	if msg.err != nil {
-		m.appendEntry(feedEntry{
-			Kind:      entryNotice,
-			Author:    "AUDIT VERIFICATION FAILED",
-			Body:      msg.err.Error(),
-			Severity:  "error",
-			Timestamp: time.Now(),
-		})
+		m.appendEntry(feedEntry{Kind: entryNotice, Author: "AUDIT VERIFICATION FAILED", Body: msg.err.Error(), Severity: "error", Timestamp: time.Now()})
 		return
 	}
 	r := msg.resp
@@ -193,13 +193,9 @@ func (m *Model) handleAuditVerified(msg auditVerifiedMsg) {
 	if !r.GetValid() || !r.GetDualSinkConsistent() {
 		sev = "error"
 	}
-	m.appendEntry(feedEntry{
-		Kind:      entryNotice,
-		Author:    "AUDIT LEDGER VERIFICATION",
-		Body:      fmt.Sprintf("Valid: %v · Dual-Sink Consistent: %v · Entries Checked: %d · Tip #%d (%s)", r.GetValid(), r.GetDualSinkConsistent(), r.GetEntriesChecked(), r.GetLastSeq(), shortID(r.GetLastHash(), "genesis")),
-		Severity:  sev,
-		Timestamp: time.Now(),
-	})
+	body := fmt.Sprintf("Valid: %v · Dual-Sink Consistent: %v · Entries Checked: %d · Tip #%d (%s)",
+		r.GetValid(), r.GetDualSinkConsistent(), r.GetEntriesChecked(), r.GetLastSeq(), shortID(r.GetLastHash(), "genesis"))
+	m.appendEntry(feedEntry{Kind: entryNotice, Author: "AUDIT LEDGER VERIFICATION", Body: body, Severity: sev, Timestamp: time.Now()})
 }
 
 func (m *Model) handleBlastRadius(msg blastRadiusMsg) {
@@ -314,6 +310,10 @@ func (m *Model) resolveActiveHITL(approved bool, reason string) tea.Cmd {
 	}
 	h := m.activeHITL
 	if h.IsPlan && h.Plan != nil {
+		if approved {
+			h.Plan.Status = "executing"
+			m.upsertStrategyEntry(h.Plan)
+		}
 		m.activeHITL = nil
 		m.focus = focusComposer
 		m.streamID++

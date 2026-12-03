@@ -11,7 +11,7 @@ require (
 	github.com/atotto/clipboard v0.1.4
 	github.com/charmbracelet/harmonica v0.2.0
 	github.com/charmbracelet/x/ansi v0.12.0
-	github.com/vraxter/core v1.1.0
+	github.com/vraxter/core v1.2.0
 	google.golang.org/grpc v1.85.0
 )
 
