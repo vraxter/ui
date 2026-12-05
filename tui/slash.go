@@ -27,6 +27,17 @@ var slashCatalog = []autocompleteItem{
 	{Token: "/audit", Description: "Verify Ed25519 ledger chain (or /audit query [kind])", Insert: "/audit"},
 	{Token: "/topo", Description: "Open [1] TOPO inspector & query Blast Radius", Insert: "/topo "},
 	{Token: "/skills", Description: "List verified WASM skills loaded in active scope", Insert: "/skills"},
+	{Token: "/capabilities", Description: "List discoverable CapabilityRegistry entries (P1)", Insert: "/capabilities"},
+	{Token: "/objectives", Description: "List persistent Objectives & workflow statuses (P1)", Insert: "/objectives"},
+	{Token: "/run", Description: "Run a WASM skill directly without LLM (/run <skill> [json])", Insert: "/run "},
+	{Token: "/evidence", Description: "Export signed forensic EvidenceBundle (/evidence <obj-id>)", Insert: "/evidence "},
+	{Token: "/resume", Description: "Resume paused HITL/recovered Objective (/resume <obj-id>)", Insert: "/resume "},
+	{Token: "/abort", Description: "Abort a non-terminal Objective (/abort <obj-id> [reason])", Insert: "/abort "},
+	{Token: "/config-history", Description: "Show canonical versioned config history (P2)", Insert: "/config-history"},
+	{Token: "/config-diff", Description: "Show canonical config diff (/config-diff <v1> <v2>)", Insert: "/config-diff "},
+	{Token: "/config-rollback", Description: "Roll back to canonical version (/config-rollback <v> [reason])", Insert: "/config-rollback "},
+	{Token: "/revocations", Description: "List active persistent revocations (P2)", Insert: "/revocations"},
+	{Token: "/revoke", Description: "Revoke principal/cert/key/session (/revoke <kind> <subject> [reason])", Insert: "/revoke "},
 	{Token: "/playbooks", Description: "Search offline FTS5 verified runbooks", Insert: "/playbooks "},
 	{Token: "/promote", Description: "Close & promote active session to a verified Playbook", Insert: "/promote "},
 	{Token: "/artifacts", Description: "List SHA-256 artifacts emitted in this session", Insert: "/artifacts"},
@@ -201,6 +212,9 @@ func (m *Model) dispatchInput(raw string) tea.Cmd {
 		}
 		return loadSessionCmd(m.ctx, m.client, arg)
 	default:
+		if handled, p2Cmd := m.dispatchP2Slash(cmd, arg); handled {
+			return p2Cmd
+		}
 		m.appendEntry(feedEntry{
 			Kind:      entryNotice,
 			Author:    "UNKNOWN COMMAND",

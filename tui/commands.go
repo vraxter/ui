@@ -29,14 +29,22 @@ func fetchSnapshotCmd(parent context.Context, client *rpc.Client) tea.Cmd {
 		approvals, _ := client.ListPendingApprovals(ctx)
 		sessions, _ := client.ListSessions(ctx)
 		auditResp, _ := client.VerifyChain(ctx)
+		objectives, _ := client.ListObjectives(ctx, "", 25)
+		capabilities, _ := client.ListCapabilities(ctx)
+		cfgVers, _ := client.ConfigHistory(ctx, 5)
+		revocations, _ := client.ListRevocations(ctx, "")
 
 		return snapshotMsg{
-			health:      health,
-			config:      cfg,
-			approvals:   approvals,
-			sessions:    sessions,
-			auditVerify: auditResp,
-			fetchedAt:   now,
+			health:         health,
+			config:         cfg,
+			approvals:      approvals,
+			sessions:       sessions,
+			auditVerify:    auditResp,
+			objectives:     objectives,
+			capabilities:   capabilities,
+			configVersions: cfgVers,
+			revocations:    revocations,
+			fetchedAt:      now,
 		}
 	}
 }

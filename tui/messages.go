@@ -114,6 +114,11 @@ type telemetryMetrics struct {
 	ActiveRunners      int
 	PeakWasmMemBytes   uint64
 	LastFuelConsumed   uint64
+	ObjectivesCount    int
+	CapabilitiesCount  int
+	ConfigVersion      int
+	ConfigValidation   string
+	RevocationsCount   int
 	RBACBindings       []rbacBindingView
 }
 
@@ -124,13 +129,17 @@ type rbacBindingView struct {
 
 // Typed Bubble Tea messages emitted by async gRPC commands and timers.
 type snapshotMsg struct {
-	health      *vraxterv1.HealthStatus
-	config      *vraxterv1.GetConfigResponse
-	approvals   []*vraxterv1.ApprovalTicket
-	sessions    []*vraxterv1.Session
-	auditVerify *vraxterv1.VerifyChainResponse
-	err         error
-	fetchedAt   time.Time
+	health         *vraxterv1.HealthStatus
+	config         *vraxterv1.GetConfigResponse
+	approvals      []*vraxterv1.ApprovalTicket
+	sessions       []*vraxterv1.Session
+	auditVerify    *vraxterv1.VerifyChainResponse
+	objectives     []rpc.ObjectiveSummary
+	capabilities   []rpc.CapabilitySummary
+	configVersions []rpc.ConfigVersionSummary
+	revocations    []rpc.RevocationSummary
+	err            error
+	fetchedAt      time.Time
 }
 
 type telemetryStreamReadyMsg struct {
@@ -224,6 +233,61 @@ type playbookSavedMsg struct {
 type auditQueriedMsg struct {
 	entries []*vraxterv1.AuditEntry
 	err     error
+}
+
+type objectivesListedMsg struct {
+	objectives []rpc.ObjectiveSummary
+	err        error
+}
+
+type capabilitiesListedMsg struct {
+	capabilities []rpc.CapabilitySummary
+	err          error
+}
+
+type skillExecutedMsg struct {
+	skillName  string
+	resultJSON []byte
+	err        error
+}
+
+type objectiveMutatedMsg struct {
+	action     string
+	resultJSON []byte
+	err        error
+}
+
+type evidenceExportedMsg struct {
+	objectiveID string
+	bundleJSON  []byte
+	err         error
+}
+
+type configHistoryMsg struct {
+	versions []rpc.ConfigVersionSummary
+	err      error
+}
+
+type configDiffMsg struct {
+	fromVer int32
+	toVer   int32
+	diffs   []rpc.ConfigDiffSummary
+	err     error
+}
+
+type configRolledBackMsg struct {
+	version rpc.ConfigVersionSummary
+	err     error
+}
+
+type revocationsListedMsg struct {
+	revocations []rpc.RevocationSummary
+	err         error
+}
+
+type revocationCreatedMsg struct {
+	record rpc.RevocationSummary
+	err    error
 }
 
 type refreshTickMsg time.Time

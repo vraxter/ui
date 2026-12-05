@@ -26,7 +26,7 @@ func (m *Model) handleOpsMsg(msg tea.Msg) (bool, tea.Cmd) {
 		m.handleAuditQueried(msg)
 		return true, nil
 	default:
-		return false, nil
+		return m.handleP2Msg(msg)
 	}
 }
 

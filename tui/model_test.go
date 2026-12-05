@@ -410,7 +410,7 @@ func TestWorkstationProportionsHeroInspectorAndAutocomplete(t *testing.T) {
 
 	v := m.View()
 	plain := stripANSI(v.Content)
-	if !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion || v.WindowTitle != "Vraxter Workstation // v1.0" {
+	if !v.AltScreen || v.MouseMode != tea.MouseModeCellMotion || v.WindowTitle != "Vraxter Workstation // v1.3" {
 		t.Fatalf("unexpected tea.View config: alt=%v mouse=%v title=%q", v.AltScreen, v.MouseMode, v.WindowTitle)
 	}
 	for _, want := range []string{"VRAXTER WORKSTATION", "AIRGAP: STRICT", "Welcome back, Diego!", "Ledger: #21", "Sovereign Execution-Trust Kernel"} {

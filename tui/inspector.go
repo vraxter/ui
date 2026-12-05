@@ -174,8 +174,10 @@ func (m Model) renderRoomTab(width int) string {
 	} else {
 		for _, b := range m.metrics.RBACBindings {
 			rc := theme.HexSapphireBright
-			if b.Role == "security_admin" {
+			if b.Role == "security_admin" || b.Role == "crypto_admin" {
 				rc = theme.HexLedEmerald
+			} else if b.Role == "policy_admin" || b.Role == "identity_admin" {
+				rc = theme.HexCopperLight
 			}
 			lines = append(lines, fmt.Sprintf("  • %s %s",
 				lipgloss.NewStyle().Foreground(theme.Ivory).Render(b.PrincipalID),
@@ -245,6 +247,12 @@ func (m Model) renderSysQuotaTab(_ int) string {
 		lbl.Render("Peak Linear Mem: ") + val.Render(formatBytes(m.metrics.PeakWasmMemBytes)),
 		lbl.Render("Last Fuel Used:  ") + val.Render(fmt.Sprintf("%d instr", m.metrics.LastFuelConsumed)),
 		lbl.Render("Pending HITL:    ") + val.Render(fmt.Sprintf("%d tickets", len(m.pendingApprovals))),
+		"",
+		lipgloss.NewStyle().Foreground(theme.CopperLight).Bold(true).Render("OBJECTIVES & GOVERNANCE"),
+		lbl.Render("Objectives:      ") + val.Render(fmt.Sprintf("%d tracked", m.metrics.ObjectivesCount)),
+		lbl.Render("Capabilities:    ") + val.Render(fmt.Sprintf("%d verified", m.metrics.CapabilitiesCount)),
+		lbl.Render("Config Version:  ") + val.Render(fmt.Sprintf("v%d (%s)", max(m.metrics.ConfigVersion, 1), defaultDash(m.metrics.ConfigValidation))),
+		lbl.Render("Revocations:     ") + val.Render(fmt.Sprintf("%d active", m.metrics.RevocationsCount)),
 		"",
 		lipgloss.NewStyle().Foreground(theme.CopperLight).Bold(true).Render("ACTIVE SESSIONS"),
 		lbl.Render("Attached: ") + val.Render(shortID(m.activeSessionID, "detached")) + lbl.Render(fmt.Sprintf(" (%d total)", len(m.sessions))),

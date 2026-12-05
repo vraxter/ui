@@ -145,7 +145,7 @@ func NewModel(ctx context.Context, client *rpc.Client, opts Options) Model {
 
 func buildComposer() textarea.Model {
 	ta := textarea.New()
-	ta.Placeholder = "Ask Vraxter, /plan <task>, /audit, /topo, or @specialist..."
+	ta.Placeholder = "Ask Vraxter, /run <skill>, /objectives, /config-history, /revocations, /audit..."
 	ta.ShowLineNumbers = false
 	ta.EndOfBufferCharacter = ' '
 	ta.DynamicHeight = true
@@ -319,7 +319,7 @@ func (m Model) View() tea.View {
 	} else {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
-	v.WindowTitle = "Vraxter Workstation // v1.0"
+	v.WindowTitle = "Vraxter Workstation // v1.3"
 	v.BackgroundColor = theme.TuiBg
 	v.ForegroundColor = theme.Ivory
 	v.Cursor = m.hardwareCursor(w, middle)

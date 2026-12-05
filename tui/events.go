@@ -44,6 +44,13 @@ func (m *Model) handleSnapshot(msg snapshotMsg) {
 		m.activeSession = msg.sessions[0]
 	}
 	m.pendingApprovals = msg.approvals
+	m.metrics.ObjectivesCount = len(msg.objectives)
+	m.metrics.CapabilitiesCount = len(msg.capabilities)
+	m.metrics.RevocationsCount = len(msg.revocations)
+	if len(msg.configVersions) > 0 {
+		m.metrics.ConfigVersion = msg.configVersions[0].Version
+		m.metrics.ConfigValidation = msg.configVersions[0].ValidationStatus
+	}
 	if m.activeHITL == nil && len(msg.approvals) > 0 {
 		m.activateHITLFromTicket(msg.approvals[0])
 	}

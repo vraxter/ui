@@ -25,25 +25,29 @@ type Client struct {
 	Skills    vraxterv1.SkillServiceClient
 	Audit     vraxterv1.AuditServiceClient
 	Sessions  vraxterv1.SessionServiceClient
-	Topology  vraxterv1.TopologyServiceClient
-	Playbooks vraxterv1.PlaybookServiceClient
+	Topology   vraxterv1.TopologyServiceClient
+	Playbooks  vraxterv1.PlaybookServiceClient
+	Objectives vraxterv1.ObjectiveServiceClient
+	Admin      vraxterv1.AdminServiceClient
 }
 
 // NewFromConn wraps an existing *grpc.ClientConn with typed service clients.
 func NewFromConn(conn *grpc.ClientConn, scope Scope, kind TransportKind, endpoint string) *Client {
 	return &Client{
-		conn:      conn,
-		scope:     scope,
-		transport: kind,
-		endpoint:  endpoint,
-		Config:    vraxterv1.NewConfigServiceClient(conn),
-		Events:    vraxterv1.NewEventServiceClient(conn),
-		Approvals: vraxterv1.NewApprovalServiceClient(conn),
-		Skills:    vraxterv1.NewSkillServiceClient(conn),
-		Audit:     vraxterv1.NewAuditServiceClient(conn),
-		Sessions:  vraxterv1.NewSessionServiceClient(conn),
-		Topology:  vraxterv1.NewTopologyServiceClient(conn),
-		Playbooks: vraxterv1.NewPlaybookServiceClient(conn),
+		conn:       conn,
+		scope:      scope,
+		transport:  kind,
+		endpoint:   endpoint,
+		Config:     vraxterv1.NewConfigServiceClient(conn),
+		Events:     vraxterv1.NewEventServiceClient(conn),
+		Approvals:  vraxterv1.NewApprovalServiceClient(conn),
+		Skills:     vraxterv1.NewSkillServiceClient(conn),
+		Audit:      vraxterv1.NewAuditServiceClient(conn),
+		Sessions:   vraxterv1.NewSessionServiceClient(conn),
+		Topology:   vraxterv1.NewTopologyServiceClient(conn),
+		Playbooks:  vraxterv1.NewPlaybookServiceClient(conn),
+		Objectives: vraxterv1.NewObjectiveServiceClient(conn),
+		Admin:      vraxterv1.NewAdminServiceClient(conn),
 	}
 }
 
