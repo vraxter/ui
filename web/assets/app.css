@@ -395,16 +395,27 @@ input:focus, select:focus, textarea:focus {
 /* Minimal Sidebar Footer */
 .sidebar-footer { padding: 10px 12px; border-top: 1px solid var(--border-subtle); }
 .node-strip { display: flex; flex-direction: column; gap: 6px; }
-.node-strip-row { display: flex; justify-content: space-between; align-items: center; }
-.node-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 500; }
-.node-strip-op { padding-top: 6px; border-top: 1px solid var(--border-subtle); }
-.operator-tag { font-family: var(--font-mono); font-size: 11px; color: var(--copper-light); }
+.node-strip-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; }
+.node-label { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 500; white-space: nowrap; }
+.node-strip-op { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--border-subtle); min-width: 0; }
+.operator-tag {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--copper-light);
+}
+.btn-signout { flex-shrink: 0; white-space: nowrap; }
 
 /* Workspace & Clean Topbar */
 .workspace {
   display: flex;
   flex-direction: column;
   height: 100vh;
+  min-width: 0;
   overflow: hidden;
   background: radial-gradient(ellipse 80% 30% at 50% 0%, rgba(255, 255, 255, 0.018), transparent), var(--bg-canvas);
 }
@@ -457,9 +468,9 @@ input:focus, select:focus, textarea:focus {
 /* Spacious Main Stage */
 .main-stage {
   flex: 1;
+  min-width: 0;
   overflow-y: auto;
   padding: 24px 26px 84px;
-  max-width: 1480px;
   width: 100%;
 }
 

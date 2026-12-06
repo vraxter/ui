@@ -285,8 +285,12 @@ function updateChrome() {
   const running = h.running !== false;
   $("sb-conn-dot").className = `dot ${running ? "dot-emerald" : "dot-crimson"}`;
   $("sb-node-dot").className = `dot ${running && av.valid !== false ? "dot-emerald" : "dot-amber"}`;
-  $("sb-scope").textContent = `${state.auth?.tenant_id || h.tenant_id || "default"} / ${state.auth?.vertical_id || h.vertical_id || "secops"}`;
-  $("sb-operator").textContent = state.auth?.operator || "operator";
+  const scopeText = `${state.auth?.tenant_id || h.tenant_id || "default"} / ${state.auth?.vertical_id || h.vertical_id || "secops"}`;
+  const opText = state.auth?.operator || "operator";
+  $("sb-scope").textContent = scopeText;
+  $("sb-scope").title = scopeText;
+  $("sb-operator").textContent = opText;
+  $("sb-operator").title = opText;
   const roleEl = $("sb-role-pill");
   if (roleEl && state.auth?.role) {
     const r = String(state.auth.role).toLowerCase();
