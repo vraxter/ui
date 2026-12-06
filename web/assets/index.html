@@ -19,6 +19,10 @@
         </div>
       </div>
       <div class="hairline-copper"></div>
+      <div id="auth-method-switch" class="mode-switch hidden" role="tablist" aria-label="Authentication method">
+        <button type="button" class="mode-btn active" data-auth-tab="bootstrap">Bootstrap Token</button>
+        <button type="button" class="mode-btn" data-auth-tab="oidc">Enterprise SSO (OIDC)</button>
+      </div>
       <form id="login-form" class="auth-form">
         <label class="field">
           <span>Bootstrap Token</span>
@@ -30,6 +34,15 @@
         </label>
         <div id="login-error" class="inline-error hidden"></div>
         <button type="submit" class="btn btn-copper btn-block">Authenticate</button>
+      </form>
+      <form id="oidc-login-form" class="auth-form hidden">
+        <div id="oidc-meta" class="muted mono"></div>
+        <label class="field">
+          <span>OIDC ID Token (JWT — RS256 / EdDSA)</span>
+          <textarea id="oidc-id-token" class="mono" rows="4" autocomplete="off" placeholder="Paste signed IdP id_token (AuthN by IdP · AuthZ by Vraxter RBAC)" required></textarea>
+        </label>
+        <div id="oidc-error" class="inline-error hidden"></div>
+        <button type="submit" class="btn btn-copper btn-block">Sign In with Enterprise SSO</button>
       </form>
       <div class="auth-footer">
         <span class="dot dot-emerald"></span>

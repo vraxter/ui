@@ -101,6 +101,10 @@ func (b *BFF) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
 		return
 	}
+	if b.cfg.OIDC.Enabled && b.cfg.OIDC.DisableBootstrap {
+		writeJSONError(w, http.StatusForbidden, "bootstrap token login is disabled; authenticate via Enterprise SSO (OIDC)")
+		return
+	}
 	var req struct {
 		Token    string `json:"token"`
 		Operator string `json:"operator"`
@@ -128,6 +132,10 @@ func (b *BFF) handleLogin(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "principal is not bound in vertical RBAC bindings")
 		return
 	}
+	b.issueWebSession(w, op, role)
+}
+
+func (b *BFF) issueWebSession(w http.ResponseWriter, op, role string) {
 	now := b.now().UTC()
 	sess := &webSession{
 		ID:        randomHex(32),

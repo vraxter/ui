@@ -49,6 +49,7 @@ type Config struct {
 	HubRegistryURL     string
 	HubRootPubKeyHex   string
 	HubAuthorPubKeyHex string
+	OIDC               OIDCConfig
 
 	// Optional pure-in-memory crypto/proposal hooks injected by vraxter CLI.
 	VerifyEvidence        func(bundleJSON []byte, trustedPubKey []byte) error
@@ -73,6 +74,7 @@ type BFF struct {
 	now        func() time.Time
 	rpcTimeout time.Duration
 	tokensCSS  []byte
+	oidc       *oidcVerifier
 
 	configCli   vraxterv1.ConfigServiceClient
 	auditCli    vraxterv1.AuditServiceClient
@@ -120,6 +122,7 @@ func NewBFF(conn *grpc.ClientConn, cfg Config) (*BFF, error) {
 		now:         nowFn,
 		rpcTimeout:  cfg.RPCTimeout,
 		tokensCSS:   []byte(theme.ExportCSSVars()),
+		oidc:        newOIDCVerifier(cfg.OIDC, nowFn),
 		configCli:   vraxterv1.NewConfigServiceClient(conn),
 		auditCli:    vraxterv1.NewAuditServiceClient(conn),
 		approvCli:   vraxterv1.NewApprovalServiceClient(conn),
@@ -192,7 +195,9 @@ func (b *BFF) registerRoutes() {
 	b.mux.HandleFunc("/assets/app.css", b.handleEmbeddedAsset("assets/app.css", "text/css; charset=utf-8"))
 	b.mux.HandleFunc("/assets/app.js", b.handleEmbeddedAsset("assets/app.js", "application/javascript; charset=utf-8"))
 
+	b.mux.HandleFunc("/api/auth/providers", b.handleAuthProviders)
 	b.mux.HandleFunc("/api/auth/login", b.handleLogin)
+	b.mux.HandleFunc("/api/auth/oidc/exchange", b.handleOIDCExchange)
 	b.mux.HandleFunc("/api/auth/me", b.requireAuth(false, permRead, b.handleMe))
 	b.mux.HandleFunc("/api/auth/logout", b.requireAuth(true, permRead, b.handleLogout))
 	b.mux.HandleFunc("/api/events/stream", b.requireAuth(false, permRead, b.handleTelemetrySSE))

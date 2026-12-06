@@ -2311,6 +2311,44 @@ async function init() {
     }
   });
 
+  function setAuthTab(tab) {
+    document.querySelectorAll("[data-auth-tab]").forEach((b) => b.classList.toggle("active", b.dataset.authTab === tab));
+    $("login-form").classList.toggle("hidden", tab !== "bootstrap");
+    $("oidc-login-form").classList.toggle("hidden", tab !== "oidc");
+  }
+  document.querySelectorAll("[data-auth-tab]").forEach((b) => {
+    b.addEventListener("click", () => setAuthTab(b.dataset.authTab));
+  });
+
+  $("oidc-login-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = $("oidc-error");
+    errEl.classList.add("hidden");
+    try {
+      const data = await apiPost("/api/auth/oidc/exchange", {
+        id_token: $("oidc-id-token").value.trim(),
+      });
+      $("oidc-id-token").value = "";
+      await enterConsole(data);
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.classList.remove("hidden");
+    }
+  });
+
+  try {
+    const prov = await apiGet("/api/auth/providers");
+    if (prov?.oidc_enabled) {
+      $("oidc-meta").textContent = `Issuer: ${prov.oidc_issuer || "pinned-jwks"} · Claim: ${prov.oidc_claim || "email"}${prov.oidc_airgap_jwks ? " · Airgap JWKS" : ""}`;
+      if (prov.bootstrap_enabled) {
+        $("auth-method-switch").classList.remove("hidden");
+        setAuthTab("bootstrap");
+      } else {
+        setAuthTab("oidc");
+      }
+    }
+  } catch {}
+
   try {
     const me = await apiGet("/api/auth/me");
     if (me?.operator) await enterConsole(me);
