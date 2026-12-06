@@ -46,12 +46,14 @@ jobs:
           set -euo pipefail
           CGO_ENABLED=0 go vet ./...
           go test -race -count=1 ./...
-          for pkg in ./theme ./rpc ./tui; do
+          for pkg in ./theme ./rpc ./tui ./web; do
             echo "=== Coverage check: ${pkg} ==="
             go test -race -coverprofile=coverage.out -count=1 "${pkg}"
             go tool cover -func=coverage.out | tail -n 1
             total=$(go tool cover -func=coverage.out | awk '/^total:/ {gsub("%","",$3); print $3}')
-            awk -v cov="$total" -v p="$pkg" 'BEGIN { if (cov + 0 < 85.0) { printf("ERROR: %s coverage %.1f%% < 85.0%%\n", p, cov); exit 1 } }'
+            min_cov=85.0
+            if [ "$pkg" = "./web" ]; then min_cov=80.0; fi
+            awk -v cov="$total" -v min="$min_cov" -v p="$pkg" 'BEGIN { if (cov + 0 < min + 0) { printf("ERROR: %s coverage %.1f%% < %.1f%%\n", p, cov, min); exit 1 } }'
             rm -f coverage.out
           done
 
