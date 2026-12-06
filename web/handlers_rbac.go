@@ -95,11 +95,26 @@ func (b *BFF) handlePrepareRBACProposal(w http.ResponseWriter, r *http.Request, 
 		}
 		updated = append(updated, m)
 	}
+	tenantID := strings.TrimSpace(b.cfg.TenantID)
+	if tenantID == "" {
+		tenantID = strings.TrimSpace(cfgResp.GetTenantId())
+	}
+	if tenantID == "" {
+		tenantID = strings.TrimSpace(asStr(doc["tenant_id"]))
+	}
+	verticalID := strings.TrimSpace(b.cfg.VerticalID)
+	if verticalID == "" {
+		verticalID = strings.TrimSpace(cfgResp.GetVerticalId())
+	}
+	if verticalID == "" {
+		verticalID = strings.TrimSpace(asStr(doc["vertical_id"]))
+	}
+
 	if action == "upsert" && !replaced {
 		entry := map[string]any{
 			"principal_id": pid,
-			"tenant_id":    b.cfg.TenantID,
-			"vertical_id":  b.cfg.VerticalID,
+			"tenant_id":    tenantID,
+			"vertical_id":  verticalID,
 			"role":         role,
 		}
 		if pk := strings.TrimSpace(req.ApproverPubKeyHex); pk != "" {
