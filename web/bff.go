@@ -46,10 +46,11 @@ type Config struct {
 	SecureCookies      bool
 	RPCTimeout         time.Duration
 	Now                func() time.Time
-	HubRegistryURL     string
-	HubRootPubKeyHex   string
-	HubAuthorPubKeyHex string
-	OIDC               OIDCConfig
+	HubRegistryURL        string
+	HubRootPubKeyHex      string
+	HubAuthorPubKeyHex    string
+	TrustedAuditPubKeyHex string
+	OIDC                  OIDCConfig
 
 	// Optional pure-in-memory crypto/proposal hooks injected by vraxter CLI.
 	VerifyEvidence        func(bundleJSON []byte, trustedPubKey []byte) error
@@ -57,12 +58,13 @@ type Config struct {
 }
 
 type webSession struct {
-	ID        string
-	Operator  string
-	Role      string
-	CSRFToken string
-	ExpiresAt time.Time
-	Revoked   bool
+	ID           string
+	Operator     string
+	Role         string
+	CSRFToken    string
+	ExpiresAt    time.Time
+	LastRevCheck time.Time
+	Revoked      bool
 }
 
 // BFF serves the Vraxter Operations Console exclusively over gRPC with
@@ -89,7 +91,7 @@ type BFF struct {
 
 	mu       sync.RWMutex
 	sessions map[string]*webSession
-	revoked  map[string]bool
+	revoked  map[string]time.Time
 	mux      *http.ServeMux
 }
 
@@ -102,19 +104,11 @@ func NewBFF(conn *grpc.ClientConn, cfg Config) (*BFF, error) {
 	if tok == "" {
 		tok = randomHex(32)
 	}
-	if cfg.SessionTTL <= 0 {
-		cfg.SessionTTL = defaultSessionTTL
-	}
-	if cfg.RPCTimeout <= 0 {
-		cfg.RPCTimeout = 15 * time.Second
-	}
-	if strings.TrimSpace(cfg.TenantID) == "" {
-		cfg.TenantID = "default"
-	}
+	if cfg.SessionTTL <= 0 { cfg.SessionTTL = defaultSessionTTL }
+	if cfg.RPCTimeout <= 0 { cfg.RPCTimeout = 15 * time.Second }
+	if strings.TrimSpace(cfg.TenantID) == "" { cfg.TenantID = "default" }
 	nowFn := cfg.Now
-	if nowFn == nil {
-		nowFn = time.Now
-	}
+	if nowFn == nil { nowFn = time.Now }
 
 	b := &BFF{
 		cfg:         cfg,
@@ -134,7 +128,7 @@ func NewBFF(conn *grpc.ClientConn, cfg Config) (*BFF, error) {
 		playbookCli: vraxterv1.NewPlaybookServiceClient(conn),
 		eventCli:    vraxterv1.NewEventServiceClient(conn),
 		sessions:    make(map[string]*webSession),
-		revoked:     make(map[string]bool),
+		revoked:     make(map[string]time.Time),
 		mux:         http.NewServeMux(),
 	}
 	b.registerRoutes()
@@ -160,28 +154,38 @@ func (b *BFF) RevokeSession(sessionID string) {
 	if id == "" {
 		return
 	}
+	now := b.now().UTC()
 	b.mu.Lock()
-	b.revoked[id] = true
+	exp := now.Add(b.cfg.SessionTTL)
 	if s, ok := b.sessions[id]; ok {
 		s.Revoked = true
+		if s.ExpiresAt.After(exp) {
+			exp = s.ExpiresAt
+		}
 		delete(b.sessions, id)
 	}
+	b.revoked[id] = exp
 	b.mu.Unlock()
 }
 
-// RevokePrincipal immediately revokes all active BFF sessions belonging to op.
+// RevokePrincipal immediately revokes all active BFF sessions belonging to op (case-insensitive).
 func (b *BFF) RevokePrincipal(operator string) int {
 	target := strings.TrimSpace(operator)
 	if target == "" {
 		return 0
 	}
+	now := b.now().UTC()
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	n := 0
 	for id, s := range b.sessions {
-		if s.Operator == target {
+		if strings.EqualFold(s.Operator, target) {
 			s.Revoked = true
-			b.revoked[id] = true
+			exp := s.ExpiresAt
+			if exp.Before(now) {
+				exp = now.Add(b.cfg.SessionTTL)
+			}
+			b.revoked[id] = exp
 			delete(b.sessions, id)
 			n++
 		}
@@ -197,6 +201,8 @@ func (b *BFF) registerRoutes() {
 
 	b.mux.HandleFunc("/api/auth/providers", b.handleAuthProviders)
 	b.mux.HandleFunc("/api/auth/login", b.handleLogin)
+	b.mux.HandleFunc("/api/auth/oidc/start", b.handleOIDCStart)
+	b.mux.HandleFunc("/api/auth/oidc/callback", b.handleOIDCCallback)
 	b.mux.HandleFunc("/api/auth/oidc/exchange", b.handleOIDCExchange)
 	b.mux.HandleFunc("/api/auth/me", b.requireAuth(false, permRead, b.handleMe))
 	b.mux.HandleFunc("/api/auth/logout", b.requireAuth(true, permRead, b.handleLogout))
@@ -247,39 +253,24 @@ func (b *BFF) registerRoutes() {
 }
 
 func (b *BFF) handleDashboard(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path != "/" {
-		http.NotFound(w, r)
-		return
-	}
+	if r.URL.Path != "/" { http.NotFound(w, r); return }
 	raw, err := consoleAssets.ReadFile("assets/index.html")
-	if err != nil {
-		http.Error(w, "console UI unavailable", http.StatusInternalServerError)
-		return
-	}
+	if err != nil { http.Error(w, "console UI unavailable", http.StatusInternalServerError); return }
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write(raw)
 }
 
 func (b *BFF) handleTokensCSS(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
-		return
-	}
+	if r.Method != http.MethodGet { writeJSONError(w, http.StatusMethodNotAllowed, "GET required"); return }
 	w.Header().Set("Content-Type", "text/css; charset=utf-8")
 	_, _ = w.Write(b.tokensCSS)
 }
 
 func (b *BFF) handleEmbeddedAsset(path, contentType string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet {
-			writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
-			return
-		}
+		if r.Method != http.MethodGet { writeJSONError(w, http.StatusMethodNotAllowed, "GET required"); return }
 		raw, err := consoleAssets.ReadFile(path)
-		if err != nil {
-			http.NotFound(w, r)
-			return
-		}
+		if err != nil { http.NotFound(w, r); return }
 		w.Header().Set("Content-Type", contentType)
 		_, _ = w.Write(raw)
 	}
@@ -289,10 +280,19 @@ type principalCtxKey struct{}
 
 func (b *BFF) rpcCtx(r *http.Request) (context.Context, context.CancelFunc) {
 	ctx, cancel := context.WithTimeout(r.Context(), b.rpcTimeout)
+	return b.attachActAsMD(ctx), cancel
+}
+
+func (b *BFF) streamRPCCtx(r *http.Request) context.Context {
+	return b.attachActAsMD(r.Context())
+}
+
+func (b *BFF) attachActAsMD(ctx context.Context) context.Context {
 	if op, ok := ctx.Value(principalCtxKey{}).(string); ok && strings.TrimSpace(op) != "" {
-		ctx = metadata.AppendToOutgoingContext(ctx, "x-vraxter-act-as", strings.TrimSpace(op))
+		exp := b.now().UTC().Add(30 * time.Second).Format(time.RFC3339)
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-vraxter-act-as", strings.TrimSpace(op), "x-vraxter-act-as-exp", exp)
 	}
-	return ctx, cancel
+	return ctx
 }
 
 func decodeLimitedJSON(r *http.Request, dst any) error {

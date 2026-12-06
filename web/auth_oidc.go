@@ -2,16 +2,12 @@ package web
 
 import (
 	"context"
-	"crypto"
-	"crypto/ed25519"
-	"crypto/rsa"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"math/big"
 	"net/http"
 	"strings"
 	"sync"
@@ -19,25 +15,33 @@ import (
 )
 
 const (
-	defaultOIDCClaim  = "email"
-	oidcClockSkew     = 30 * time.Second
-	oidcJWKSCacheTTL  = 5 * time.Minute
-	maxOIDCJWKSBytes  = 256 << 10
-	maxOIDCTokenBytes = 16 << 10
+	defaultOIDCClaim     = "email"
+	oidcClockSkew        = 30 * time.Second
+	oidcJWKSCacheTTL     = 5 * time.Minute
+	oidcJWKSCooldown     = 30 * time.Second
+	maxOIDCJWKSBytes     = 256 << 10
+	maxOIDCTokenBytes    = 16 << 10
+	minOIDCRSAKeyBits    = 2048
 )
 
 // OIDCConfig configures Enterprise SSO OIDC authentication for the Operations
 // Console BFF. AuthN is verified cryptographically against the IdP JWKS;
 // AuthZ ALWAYS remains governed by Vraxter's signed RBAC bindings & revocations.
 type OIDCConfig struct {
-	Enabled          bool
-	Issuer           string
-	ClientID         string
-	ClaimPrincipal   string
-	JWKSURL          string
-	PinnedJWKSJSON   []byte
-	DisableBootstrap bool
-	HTTPClient       *http.Client
+	Enabled               bool
+	Issuer                string
+	ClientID              string
+	ClientSecret          string
+	RedirectURI           string
+	AuthorizationEndpoint string
+	TokenEndpoint         string
+	ClaimPrincipal        string
+	RequireEmailVerified  bool
+	JWKSURL               string
+	PinnedJWKSJSON        []byte
+	DisableBootstrap      bool
+	HTTPClient            *http.Client
+	StateStore            OIDCStateStore
 }
 
 type jwkKey struct {
@@ -51,13 +55,24 @@ type jwkKey struct {
 	X   string `json:"x"`
 }
 
+type parsedJWK struct {
+	key any
+	alg string
+}
+
 type oidcVerifier struct {
-	cfg     OIDCConfig
-	now     func() time.Time
-	client  *http.Client
-	mu      sync.RWMutex
-	keys    map[string]any
-	fetched time.Time
+	cfg           OIDCConfig
+	now           func() time.Time
+	client        *http.Client
+	store         OIDCStateStore
+	mu            sync.RWMutex
+	keys          map[string]parsedJWK
+	fetched       time.Time
+	lastMissFetch time.Time
+	fetchMu       sync.Mutex
+	discAuthURL   string
+	discTokenURL  string
+	discJWKSURL   string
 }
 
 func newOIDCVerifier(cfg OIDCConfig, now func() time.Time) *oidcVerifier {
@@ -68,7 +83,11 @@ func newOIDCVerifier(cfg OIDCConfig, now func() time.Time) *oidcVerifier {
 	if cli == nil {
 		cli = &http.Client{Timeout: 5 * time.Second}
 	}
-	v := &oidcVerifier{cfg: cfg, now: now, client: cli, keys: make(map[string]any)}
+	store := cfg.StateStore
+	if store == nil {
+		store = newMemoryOIDCStateStore()
+	}
+	v := &oidcVerifier{cfg: cfg, now: now, client: cli, store: store, keys: make(map[string]parsedJWK)}
 	if len(cfg.PinnedJWKSJSON) > 0 {
 		if parsed, err := parseJWKS(cfg.PinnedJWKSJSON); err == nil {
 			v.keys, v.fetched = parsed, now().UTC()
@@ -93,6 +112,7 @@ func (b *BFF) handleAuthProviders(w http.ResponseWriter, r *http.Request) {
 		"oidc_client_id":    strings.TrimSpace(b.cfg.OIDC.ClientID),
 		"oidc_claim":        claim,
 		"oidc_airgap_jwks":  len(b.cfg.OIDC.PinnedJWKSJSON) > 0,
+		"oidc_auth_code":    b.cfg.OIDC.Enabled && strings.TrimSpace(b.cfg.OIDC.RedirectURI) != "",
 	})
 }
 
@@ -112,14 +132,22 @@ func (b *BFF) handleOIDCExchange(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid OIDC exchange JSON")
 		return
 	}
-	principal, err := b.oidc.verifyIDToken(r.Context(), strings.TrimSpace(req.IDToken))
+	principal, err := b.oidc.verifyIDToken(r.Context(), strings.TrimSpace(req.IDToken), "")
 	if err != nil {
 		writeJSONError(w, http.StatusUnauthorized, "OIDC authentication failed: "+err.Error())
 		return
 	}
+	b.completeOIDCLogin(w, r, principal, false)
+}
+
+func (b *BFF) completeOIDCLogin(w http.ResponseWriter, r *http.Request, principal string, redirectOnSuccess bool) {
 	ctx, cancel := b.rpcCtx(r)
 	defer cancel()
-	role, revoked, _ := b.resolvePrincipalRole(ctx, principal)
+	role, revoked, err := b.resolvePrincipalRole(ctx, principal)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "unable to verify RBAC/revocations against daemon: "+err.Error())
+		return
+	}
 	if revoked {
 		writeJSONError(w, http.StatusForbidden, "principal has been revoked")
 		return
@@ -128,10 +156,17 @@ func (b *BFF) handleOIDCExchange(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusForbidden, "SSO principal is not bound in signed Vraxter RBAC bindings")
 		return
 	}
-	b.issueWebSession(w, principal, role)
+	if redirectOnSuccess && !strings.Contains(r.Header.Get("Accept"), "application/json") {
+		b.issueWebSessionRedirect(w, r, principal, role, "/")
+		return
+	}
+	b.issueWebSession(w, r, principal, role)
 }
 
-func (v *oidcVerifier) verifyIDToken(ctx context.Context, rawToken string) (string, error) {
+func (v *oidcVerifier) verifyIDToken(ctx context.Context, rawToken, expectedNonce string) (string, error) {
+	if strings.TrimSpace(v.cfg.Issuer) == "" || strings.TrimSpace(v.cfg.ClientID) == "" {
+		return "", errors.New("OIDC issuer and client_id are mandatory (fail-closed)")
+	}
 	if rawToken == "" || len(rawToken) > maxOIDCTokenBytes {
 		return "", errors.New("missing or oversized id_token")
 	}
@@ -157,11 +192,14 @@ func (v *oidcVerifier) verifyIDToken(ctx context.Context, rawToken string) (stri
 	if err != nil {
 		return "", errors.New("invalid JWT signature encoding")
 	}
-	key, err := v.resolveKey(ctx, hdr.Kid)
+	jwk, err := v.resolveKey(ctx, hdr.Kid)
 	if err != nil {
 		return "", err
 	}
-	if err := verifyJWTSignature(hdr.Alg, key, []byte(parts[0]+"."+parts[1]), sigBytes); err != nil {
+	if jwk.alg != "" && jwk.alg != hdr.Alg {
+		return "", fmt.Errorf("JWK alg %q does not match JWT alg %q", jwk.alg, hdr.Alg)
+	}
+	if err := verifyJWTSignature(hdr.Alg, jwk.key, []byte(parts[0]+"."+parts[1]), sigBytes); err != nil {
 		return "", err
 	}
 	claimBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -172,176 +210,85 @@ func (v *oidcVerifier) verifyIDToken(ctx context.Context, rawToken string) (stri
 	if err := json.Unmarshal(claimBytes, &claims); err != nil {
 		return "", errors.New("invalid JWT claims JSON")
 	}
-	return v.validateClaims(claims)
-}
-
-func (v *oidcVerifier) validateClaims(claims map[string]any) (string, error) {
+	principal, exp, iss, err := v.validateClaims(claims, expectedNonce)
+	if err != nil {
+		return "", err
+	}
+	// Anti-replay: hash the exact raw JWT (works even without jti), plus iss|jti when present.
 	now := v.now().UTC()
-	if iss := strings.TrimSpace(v.cfg.Issuer); iss != "" {
-		got, _ := claims["iss"].(string)
-		if strings.TrimRight(strings.TrimSpace(got), "/") != strings.TrimRight(iss, "/") {
-			return "", errors.New("issuer mismatch")
+	sum := sha256.Sum256([]byte(rawToken))
+	hashKey := "sha256:" + hex.EncodeToString(sum[:])
+	used, err := v.store.MarkTokenUsedOnce(ctx, hashKey, exp.Add(oidcClockSkew), now)
+	if err != nil {
+		return "", fmt.Errorf("replay store failure (fail-closed): %w", err)
+	}
+	if used {
+		return "", errors.New("id_token replay detected")
+	}
+	if jti, _ := claims["jti"].(string); strings.TrimSpace(jti) != "" {
+		jtiKey := "jti:" + iss + "|" + strings.TrimSpace(jti)
+		usedJTI, err := v.store.MarkTokenUsedOnce(ctx, jtiKey, exp.Add(oidcClockSkew), now)
+		if err != nil {
+			return "", fmt.Errorf("replay store failure (fail-closed): %w", err)
+		}
+		if usedJTI {
+			return "", errors.New("id_token jti replay detected")
 		}
 	}
-	if cid := strings.TrimSpace(v.cfg.ClientID); cid != "" && !audienceMatches(claims["aud"], cid) {
-		return "", errors.New("audience mismatch")
+	return principal, nil
+}
+
+func (v *oidcVerifier) validateClaims(claims map[string]any, expectedNonce string) (string, time.Time, string, error) {
+	now := v.now().UTC()
+	wantIss := strings.TrimRight(strings.TrimSpace(v.cfg.Issuer), "/")
+	gotIss, _ := claims["iss"].(string)
+	gotIss = strings.TrimRight(strings.TrimSpace(gotIss), "/")
+	if wantIss == "" || gotIss != wantIss {
+		return "", time.Time{}, "", errors.New("issuer mismatch")
+	}
+	wantAud := strings.TrimSpace(v.cfg.ClientID)
+	audOK, multiAud := audienceMatches(claims["aud"], wantAud)
+	if wantAud == "" || !audOK {
+		return "", time.Time{}, "", errors.New("audience mismatch")
+	}
+	if multiAud {
+		azp, _ := claims["azp"].(string)
+		if strings.TrimSpace(azp) != wantAud {
+			return "", time.Time{}, "", errors.New("multi-audience token requires matching azp claim")
+		}
 	}
 	exp, ok := claimUnixTime(claims["exp"])
 	if !ok {
-		return "", errors.New("missing exp claim")
+		return "", time.Time{}, "", errors.New("missing exp claim")
 	}
 	if now.After(exp.Add(oidcClockSkew)) {
-		return "", errors.New("token expired")
+		return "", time.Time{}, "", errors.New("token expired")
 	}
 	if nbf, ok := claimUnixTime(claims["nbf"]); ok && now.Add(oidcClockSkew).Before(nbf) {
-		return "", errors.New("token not yet valid")
+		return "", time.Time{}, "", errors.New("token not yet valid")
+	}
+	if iat, ok := claimUnixTime(claims["iat"]); ok && now.Add(oidcClockSkew).Before(iat) {
+		return "", time.Time{}, "", errors.New("token issued in the future")
+	}
+	if expectedNonce != "" {
+		gotNonce, _ := claims["nonce"].(string)
+		if !constantTimeEquals(strings.TrimSpace(gotNonce), expectedNonce) {
+			return "", time.Time{}, "", errors.New("nonce mismatch")
+		}
 	}
 	claimName := strings.TrimSpace(v.cfg.ClaimPrincipal)
 	if claimName == "" {
 		claimName = defaultOIDCClaim
 	}
+	if claimName == "email" && v.cfg.RequireEmailVerified {
+		if verified, _ := claims["email_verified"].(bool); !verified {
+			return "", time.Time{}, "", errors.New("email_verified claim must be true")
+		}
+	}
 	principal, _ := claims[claimName].(string)
 	principal = strings.TrimSpace(principal)
 	if principal == "" {
-		return "", fmt.Errorf("missing required principal claim %q", claimName)
+		return "", time.Time{}, "", fmt.Errorf("missing required principal claim %q", claimName)
 	}
-	return principal, nil
-}
-
-func (v *oidcVerifier) resolveKey(ctx context.Context, kid string) (any, error) {
-	v.mu.RLock()
-	k, ok := selectJWK(v.keys, kid)
-	fresh := len(v.keys) > 0 && (len(v.cfg.PinnedJWKSJSON) > 0 || v.now().UTC().Sub(v.fetched) < oidcJWKSCacheTTL)
-	v.mu.RUnlock()
-	if ok && fresh {
-		return k, nil
-	}
-	raw := v.cfg.PinnedJWKSJSON
-	if len(raw) == 0 {
-		jwksURL := strings.TrimSpace(v.cfg.JWKSURL)
-		if jwksURL == "" {
-			return nil, errors.New("no pinned JWKS or JWKS URL configured")
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, jwksURL, nil)
-		if err != nil {
-			return nil, err
-		}
-		resp, err := v.client.Do(req)
-		if err != nil {
-			return nil, fmt.Errorf("fetch JWKS: %w", err)
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("fetch JWKS: HTTP %d", resp.StatusCode)
-		}
-		raw, err = io.ReadAll(io.LimitReader(resp.Body, maxOIDCJWKSBytes))
-		if err != nil {
-			return nil, err
-		}
-	}
-	parsed, err := parseJWKS(raw)
-	if err != nil {
-		return nil, err
-	}
-	v.mu.Lock()
-	v.keys, v.fetched = parsed, v.now().UTC()
-	v.mu.Unlock()
-	if k, ok := selectJWK(parsed, kid); ok {
-		return k, nil
-	}
-	return nil, errors.New("signing key not found in JWKS")
-}
-
-func selectJWK(keys map[string]any, kid string) (any, bool) {
-	if kid != "" {
-		k, ok := keys[kid]
-		return k, ok
-	}
-	if len(keys) == 1 {
-		for _, k := range keys {
-			return k, true
-		}
-	}
-	return nil, false
-}
-
-func parseJWKS(raw []byte) (map[string]any, error) {
-	var doc struct {
-		Keys []jwkKey `json:"keys"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("invalid JWKS JSON: %w", err)
-	}
-	out := make(map[string]any, len(doc.Keys))
-	for i, k := range doc.Keys {
-		id := k.Kid
-		if id == "" {
-			id = fmt.Sprintf("_idx_%d", i)
-		}
-		switch k.Kty {
-		case "RSA":
-			nb, err1 := base64.RawURLEncoding.DecodeString(k.N)
-			eb, err2 := base64.RawURLEncoding.DecodeString(k.E)
-			if err1 == nil && err2 == nil && len(nb) > 0 && len(eb) > 0 {
-				if eVal := int(new(big.Int).SetBytes(eb).Int64()); eVal > 1 {
-					out[id] = &rsa.PublicKey{N: new(big.Int).SetBytes(nb), E: eVal}
-				}
-			}
-		case "OKP":
-			if xb, err := base64.RawURLEncoding.DecodeString(k.X); k.Crv == "Ed25519" && err == nil && len(xb) == ed25519.PublicKeySize {
-				out[id] = ed25519.PublicKey(xb)
-			}
-		}
-	}
-	if len(out) == 0 {
-		return nil, errors.New("JWKS contains no supported RS256 or Ed25519 keys")
-	}
-	return out, nil
-}
-
-func verifyJWTSignature(alg string, key any, signingInput, sig []byte) error {
-	switch alg {
-	case "RS256":
-		pub, ok := key.(*rsa.PublicKey)
-		if !ok {
-			return errors.New("key type mismatch for RS256")
-		}
-		sum := sha256.Sum256(signingInput)
-		if err := rsa.VerifyPKCS1v15(pub, crypto.SHA256, sum[:], sig); err != nil {
-			return errors.New("invalid RS256 signature")
-		}
-		return nil
-	case "EdDSA":
-		pub, ok := key.(ed25519.PublicKey)
-		if !ok {
-			return errors.New("key type mismatch for EdDSA")
-		}
-		if !ed25519.Verify(pub, signingInput, sig) {
-			return errors.New("invalid EdDSA signature")
-		}
-		return nil
-	default:
-		return fmt.Errorf("unsupported algorithm %q", alg)
-	}
-}
-
-func audienceMatches(raw any, expected string) bool {
-	switch a := raw.(type) {
-	case string:
-		return strings.TrimSpace(a) == expected
-	case []any:
-		for _, item := range a {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) == expected {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func claimUnixTime(raw any) (time.Time, bool) {
-	if n, ok := raw.(float64); ok {
-		return time.Unix(int64(n), 0).UTC(), true
-	}
-	return time.Time{}, false
+	return principal, exp, gotIss, nil
 }

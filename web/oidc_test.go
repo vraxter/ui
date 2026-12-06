@@ -153,6 +153,7 @@ func TestBFF_OIDC_PinnedJWKS_RS256_AuthN_AuthZ_Split(t *testing.T) {
 	spoofJWT := signRS256JWT(t, priv, "bank-rsa-1", map[string]any{
 		"iss":    "https://sso.bank.corp",
 		"aud":    []string{"vraxter-console", "other"},
+		"azp":    "vraxter-console",
 		"exp":    now.Add(10 * time.Minute).Unix(),
 		"nbf":    now.Add(-1 * time.Minute).Unix(),
 		"email":  "lucia.audit@bank.corp",

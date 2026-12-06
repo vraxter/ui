@@ -3,13 +3,15 @@ package web
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
 	vraxterv1 "github.com/vraxter/core/pkg/api/v1"
 )
+
+const sessionRevocationCheckTTL = 2 * time.Second
 
 type rbacPerm string
 
@@ -52,28 +54,49 @@ func roleAllows(role string, p rbacPerm) bool {
 	}
 }
 
-func (b *BFF) resolvePrincipalRole(ctx context.Context, operator string) (string, bool, error) {
-	// Check active revocations first (fail closed if principal is revoked in SQLite).
-	if revResp, err := b.adminCli.ListRevocations(ctx, &vraxterv1.ListRevocationsRequest{
+func (b *BFF) isPrincipalRevokedDaemon(ctx context.Context, operator string) (bool, error) {
+	revResp, err := b.adminCli.ListRevocations(ctx, &vraxterv1.ListRevocationsRequest{
 		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID, Kind: "principal",
-	}); err == nil && len(revResp.GetRevocationsJson()) > 0 {
-		var revs []struct {
-			Subject string `json:"subject"`
-		}
-		if json.Unmarshal(revResp.GetRevocationsJson(), &revs) == nil {
-			for _, rv := range revs {
-				if strings.EqualFold(strings.TrimSpace(rv.Subject), operator) {
-					return "", true, nil
-				}
-			}
+	})
+	if err != nil {
+		return false, err
+	}
+	raw := strings.TrimSpace(string(revResp.GetRevocationsJson()))
+	if raw == "" || raw == "null" {
+		return false, nil
+	}
+	var revs []struct {
+		Subject string `json:"subject"`
+	}
+	if err := json.Unmarshal(revResp.GetRevocationsJson(), &revs); err != nil {
+		return false, errors.New("malformed revocations JSON from daemon")
+	}
+	for _, rv := range revs {
+		if strings.EqualFold(strings.TrimSpace(rv.Subject), operator) {
+			return true, nil
 		}
 	}
+	return false, nil
+}
 
+// resolvePrincipalRole resolves RBAC role strictly fail-closed (A2-SEC-02).
+// Any daemon RPC or JSON parse error returns an error and NEVER falls back to security_admin.
+func (b *BFF) resolvePrincipalRole(ctx context.Context, operator string) (string, bool, error) {
+	revoked, err := b.isPrincipalRevokedDaemon(ctx, operator)
+	if err != nil {
+		return "", false, err
+	}
+	if revoked {
+		return "", true, nil
+	}
 	cfgResp, err := b.configCli.GetConfig(ctx, &vraxterv1.GetConfigRequest{
 		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
 	})
-	if err != nil || len(cfgResp.GetConfigJson()) == 0 {
-		return "security_admin", false, nil
+	if err != nil {
+		return "", false, err
+	}
+	if len(cfgResp.GetConfigJson()) == 0 {
+		return "", false, errors.New("empty config returned by daemon")
 	}
 	var parsed struct {
 		Security struct {
@@ -85,8 +108,14 @@ func (b *BFF) resolvePrincipalRole(ctx context.Context, operator string) (string
 			} `json:"rbac"`
 		} `json:"security"`
 	}
-	if json.Unmarshal(cfgResp.GetConfigJson(), &parsed) != nil || len(parsed.Security.RBAC.Bindings) == 0 {
-		return "security_admin", false, nil
+	if err := json.Unmarshal(cfgResp.GetConfigJson(), &parsed); err != nil {
+		return "", false, errors.New("malformed config JSON returned by daemon")
+	}
+	if len(parsed.Security.RBAC.Bindings) == 0 {
+		if strings.EqualFold(strings.TrimSpace(operator), "local-admin") {
+			return "security_admin", false, nil
+		}
+		return "", false, nil
 	}
 	for _, bind := range parsed.Security.RBAC.Bindings {
 		if strings.EqualFold(strings.TrimSpace(bind.PrincipalID), operator) && validRoles[strings.ToLower(bind.Role)] {
@@ -97,10 +126,7 @@ func (b *BFF) resolvePrincipalRole(ctx context.Context, operator string) (string
 }
 
 func (b *BFF) handleLogin(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
-		return
-	}
+	if r.Method != http.MethodPost { writeJSONError(w, http.StatusMethodNotAllowed, "POST required"); return }
 	if b.cfg.OIDC.Enabled && b.cfg.OIDC.DisableBootstrap {
 		writeJSONError(w, http.StatusForbidden, "bootstrap token login is disabled; authenticate via Enterprise SSO (OIDC)")
 		return
@@ -109,53 +135,50 @@ func (b *BFF) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Token    string `json:"token"`
 		Operator string `json:"operator"`
 	}
-	if err := decodeLimitedJSON(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid login JSON")
-		return
-	}
-	if !constantTimeEquals(strings.TrimSpace(req.Token), b.token) {
-		writeJSONError(w, http.StatusUnauthorized, "invalid bootstrap token")
-		return
-	}
+	if err := decodeLimitedJSON(r, &req); err != nil { writeJSONError(w, http.StatusBadRequest, "invalid login JSON"); return }
+	if !constantTimeEquals(strings.TrimSpace(req.Token), b.token) { writeJSONError(w, http.StatusUnauthorized, "invalid bootstrap token"); return }
 	op := strings.TrimSpace(req.Operator)
 	if op == "" {
 		op = "local-admin"
 	}
 	ctx, cancel := b.rpcCtx(r)
 	defer cancel()
-	role, revoked, _ := b.resolvePrincipalRole(ctx, op)
-	if revoked {
-		writeJSONError(w, http.StatusForbidden, "principal has been revoked")
-		return
-	}
-	if role == "" {
-		writeJSONError(w, http.StatusForbidden, "principal is not bound in vertical RBAC bindings")
-		return
-	}
-	b.issueWebSession(w, op, role)
+	role, revoked, err := b.resolvePrincipalRole(ctx, op)
+	if err != nil { writeJSONError(w, http.StatusServiceUnavailable, "unable to verify RBAC/revocations against daemon: "+err.Error()); return }
+	if revoked { writeJSONError(w, http.StatusForbidden, "principal has been revoked"); return }
+	if role == "" { writeJSONError(w, http.StatusForbidden, "principal is not bound in vertical RBAC bindings"); return }
+	b.issueWebSession(w, r, op, role)
 }
 
-func (b *BFF) issueWebSession(w http.ResponseWriter, op, role string) {
+func (b *BFF) issueWebSession(w http.ResponseWriter, r *http.Request, op, role string) {
+	// Session fixation defense: revoke any prior vx_session cookie before issuing a new session.
+	if r != nil {
+		if oldCookie, err := r.Cookie(sessionCookieName); err == nil && strings.TrimSpace(oldCookie.Value) != "" {
+			b.RevokeSession(oldCookie.Value)
+		}
+	}
 	now := b.now().UTC()
 	sess := &webSession{
-		ID:        randomHex(32),
-		Operator:  op,
-		Role:      role,
-		CSRFToken: randomHex(32),
-		ExpiresAt: now.Add(b.cfg.SessionTTL),
+		ID: randomHex(32), Operator: op, Role: role, CSRFToken: randomHex(32),
+		ExpiresAt: now.Add(b.cfg.SessionTTL), LastRevCheck: now,
 	}
 	b.mu.Lock()
+	for id, s := range b.sessions {
+		if now.After(s.ExpiresAt) {
+			delete(b.sessions, id)
+		}
+	}
+	for id, exp := range b.revoked {
+		if now.After(exp) {
+			delete(b.revoked, id)
+		}
+	}
 	b.sessions[sess.ID] = sess
 	b.mu.Unlock()
 
 	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    sess.ID,
-		Path:     "/",
-		HttpOnly: true,
-		Secure:   b.cfg.SecureCookies,
-		SameSite: http.SameSiteStrictMode,
-		Expires:  sess.ExpiresAt,
+		Name: sessionCookieName, Value: sess.ID, Path: "/", HttpOnly: true,
+		Secure: b.cfg.SecureCookies, SameSite: http.SameSiteStrictMode, Expires: sess.ExpiresAt,
 	})
 	writeJSON(w, http.StatusOK, b.sessionPayload(sess))
 }
@@ -192,31 +215,40 @@ func (b *BFF) handleLogout(w http.ResponseWriter, _ *http.Request, sess *webSess
 
 func (b *BFF) requireAuth(mutating bool, perm rbacPerm, next func(http.ResponseWriter, *http.Request, *webSession)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if mutating && r.Method != http.MethodPost {
-			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
-			return
-		}
-		if !mutating && r.Method != http.MethodGet {
-			writeJSONError(w, http.StatusMethodNotAllowed, "GET required")
-			return
-		}
+		if mutating && r.Method != http.MethodPost { writeJSONError(w, http.StatusMethodNotAllowed, "POST required"); return }
+		if !mutating && r.Method != http.MethodGet { writeJSONError(w, http.StatusMethodNotAllowed, "GET required"); return }
 		c, err := r.Cookie(sessionCookieName)
-		if err != nil || strings.TrimSpace(c.Value) == "" {
-			writeJSONError(w, http.StatusUnauthorized, "authentication required")
-			return
-		}
+		if err != nil || strings.TrimSpace(c.Value) == "" { writeJSONError(w, http.StatusUnauthorized, "authentication required"); return }
 		b.mu.RLock()
-		isRev := b.revoked[c.Value]
+		_, isRev := b.revoked[c.Value]
 		sess, ok := b.sessions[c.Value]
+		var lastCheck time.Time
+		if ok { lastCheck = sess.LastRevCheck }
 		b.mu.RUnlock()
-		if isRev || !ok || sess.Revoked {
-			writeJSONError(w, http.StatusUnauthorized, "session invalid or revoked")
-			return
-		}
-		if b.now().UTC().After(sess.ExpiresAt) {
+		if isRev || !ok || sess.Revoked { writeJSONError(w, http.StatusUnauthorized, "session invalid or revoked"); return }
+		now := b.now().UTC()
+		if now.After(sess.ExpiresAt) {
 			b.RevokeSession(sess.ID)
 			writeJSONError(w, http.StatusUnauthorized, "session expired")
 			return
+		}
+		// Real-time daemon revocation re-check every 2s (fail-closed, A2-SEC-04).
+		if lastCheck.IsZero() || now.Sub(lastCheck) >= sessionRevocationCheckTTL {
+			chkCtx, cancel := context.WithTimeout(r.Context(), b.rpcTimeout)
+			revoked, revErr := b.isPrincipalRevokedDaemon(chkCtx, sess.Operator)
+			cancel()
+			if revErr != nil {
+				writeJSONError(w, http.StatusServiceUnavailable, "unable to verify revocation status against daemon")
+				return
+			}
+			if revoked {
+				b.RevokePrincipal(sess.Operator)
+				writeJSONError(w, http.StatusUnauthorized, "principal has been revoked")
+				return
+			}
+			b.mu.Lock()
+			sess.LastRevCheck = now
+			b.mu.Unlock()
 		}
 		if mutating {
 			gotCSRF := strings.TrimSpace(r.Header.Get(csrfHeaderName))
@@ -232,117 +264,4 @@ func (b *BFF) requireAuth(mutating bool, perm rbacPerm, next func(http.ResponseW
 		r = r.WithContext(context.WithValue(r.Context(), principalCtxKey{}, sess.Operator))
 		next(w, r, sess)
 	}
-}
-
-func (b *BFF) handleListRevocations(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.adminCli.ListRevocations(ctx, &vraxterv1.ListRevocationsRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID, Kind: r.URL.Query().Get("kind"),
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	writeRawJSON(w, http.StatusOK, resp.GetRevocationsJson())
-}
-
-func (b *BFF) handleRevoke(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	var req struct {
-		Kind    string `json:"kind"`
-		Subject string `json:"subject"`
-		Reason  string `json:"reason"`
-	}
-	if err := decodeLimitedJSON(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.adminCli.Revoke(ctx, &vraxterv1.RevokeRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-		Kind: req.Kind, Subject: req.Subject, Reason: req.Reason,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	switch req.Kind {
-	case "principal":
-		b.RevokePrincipal(req.Subject)
-	case "session":
-		b.RevokeSession(req.Subject)
-	}
-	writeRawJSON(w, http.StatusOK, resp.GetRevocationJson())
-}
-
-func (b *BFF) handleConfigHistory(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.adminCli.ConfigHistory(ctx, &vraxterv1.ConfigHistoryRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID, Limit: 25,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	writeRawJSON(w, http.StatusOK, resp.GetVersionsJson())
-}
-
-func (b *BFF) handleConfigDiff(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	fromV, _ := strconv.Atoi(r.URL.Query().Get("from"))
-	toV, _ := strconv.Atoi(r.URL.Query().Get("to"))
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.adminCli.ConfigDiff(ctx, &vraxterv1.ConfigDiffRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-		FromVersion: int32(fromV), ToVersion: int32(toV),
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	writeRawJSON(w, http.StatusOK, resp.GetDiffsJson())
-}
-
-func (b *BFF) handleConfigRollback(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	var req struct {
-		TargetVersion int    `json:"target_version"`
-		Reason        string `json:"reason"`
-	}
-	if err := decodeLimitedJSON(r, &req); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid JSON")
-		return
-	}
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.adminCli.ConfigRollback(ctx, &vraxterv1.ConfigRollbackRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-		TargetVersion: int32(req.TargetVersion), Reason: req.Reason,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	writeRawJSON(w, http.StatusOK, resp.GetVersionJson())
-}
-
-func (b *BFF) handleApplySignedProposal(w http.ResponseWriter, r *http.Request, _ *webSession) {
-	var req struct {
-		Proposal json.RawMessage `json:"proposal"`
-	}
-	if err := decodeLimitedJSON(r, &req); err != nil || len(req.Proposal) == 0 {
-		writeJSONError(w, http.StatusBadRequest, "proposal JSON is required")
-		return
-	}
-	ctx, cancel := b.rpcCtx(r)
-	defer cancel()
-	resp, err := b.adminCli.ApplySignedProposal(ctx, &vraxterv1.ApplySignedProposalRequest{
-		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID, ProposalJson: req.Proposal,
-	})
-	if err != nil {
-		writeJSONError(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	writeRawJSON(w, http.StatusOK, resp.GetVersionJson())
 }

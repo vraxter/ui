@@ -295,8 +295,16 @@ func TestBFF_MultiRoleRBAC_ProposalBuilder_Evidence_SSE_AndSecurity(t *testing.T
 			t.Fatalf("viewer GET %s failed: %d %s", ep, r.Code, r.Body.String())
 		}
 	}
-	// Viewer CAN verify evidence cryptographically
-	if r := doReq(http.MethodPost, "/api/evidence/verify", `{"objective_id":"obj-1"}`, vc, vcsrf); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"signature_valid":true`) {
+	// Viewer verify evidence MUST fail closed when trusted_pub_key is omitted (A2-DIST-06),
+	// and succeed when explicit trusted_pub_key is provided.
+	if r := doReq(http.MethodPost, "/api/evidence/verify", `{"objective_id":"obj-1"}`, vc, vcsrf); r.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when trusted_pub_key omitted, got %d %s", r.Code, r.Body.String())
+	}
+	var evHdr struct {
+		SignerPubKey string `json:"signer_pub_key"`
+	}
+	_ = json.Unmarshal(k.evidenceJSON, &evHdr)
+	if r := doReq(http.MethodPost, "/api/evidence/verify", `{"objective_id":"obj-1","trusted_pub_key":"`+evHdr.SignerPubKey+`"}`, vc, vcsrf); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), `"signature_valid":true`) {
 		t.Fatalf("viewer verify evidence failed: %d %s", r.Code, r.Body.String())
 	}
 	// Viewer CANNOT execute skills, revoke, or rollback

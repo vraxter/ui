@@ -21,7 +21,7 @@ func (b *BFF) handleTelemetrySSE(w http.ResponseWriter, r *http.Request, _ *webS
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
 
-	ctx := r.Context()
+	ctx := b.streamRPCCtx(r)
 	stream, err := b.eventCli.SubscribeTelemetry(ctx, &vraxterv1.SubscribeTelemetryRequest{
 		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
 	})

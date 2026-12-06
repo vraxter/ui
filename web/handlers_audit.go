@@ -131,7 +131,11 @@ func (b *BFF) handleVerifyEvidence(w http.ResponseWriter, r *http.Request, _ *we
 	}
 	pubHex := strings.TrimSpace(req.TrustedPubKey)
 	if pubHex == "" {
-		pubHex = strings.TrimSpace(hdr.SignerPubKey)
+		pubHex = strings.TrimSpace(b.cfg.TrustedAuditPubKeyHex)
+	}
+	if pubHex == "" {
+		writeJSONError(w, http.StatusBadRequest, "trusted_pub_key is required; self-asserted signer_pub_key is never trusted")
+		return
 	}
 	pubBytes, hexErr := hex.DecodeString(pubHex)
 	var verifyErr error
