@@ -53,6 +53,7 @@ const state = {
   hubLoading: false,
   sessions: [],
   activeSessionId: null,
+  expandedPlanId: null,
   activeSession: null,
   lastConverseResp: null,
   showIntelSessions: true,
@@ -218,13 +219,17 @@ function connectSSE() {
         const item = JSON.parse(ev.data);
         state.liveEvents.unshift(item);
         if (state.liveEvents.length > 50) state.liveEvents.pop();
-        // Throttled non-disruptive refresh (never steal focus from active inputs)
-        if (state.view === "overview" && !sseRenderTimer) {
-          sseRenderTimer = setTimeout(() => {
+        // Throttled live sync & non-disruptive refresh so autonomous OODA actions & HITL tickets appear live
+        if (!sseRenderTimer) {
+          sseRenderTimer = setTimeout(async () => {
             sseRenderTimer = null;
             const tag = document.activeElement?.tagName;
-            if (state.view === "overview" && tag !== "INPUT" && tag !== "TEXTAREA") renderCurrentView();
-          }, 600);
+            if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+            await syncCoreState();
+            if (["overview", "secops", "objectives", "evidence", "governance"].includes(state.view)) {
+              renderCurrentView();
+            }
+          }, 700);
         }
       } catch {}
     });
@@ -516,22 +521,18 @@ function renderLLMPopupFeed() {
   `).join("");
 
   const plan = state.llmPopupPendingPlan;
-  const planHTML = plan ? `
-    <div class="approval-card">
-      <span class="eyebrow">PLANGATE PROPOSAL</span>
-      <div class="fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 18))}</div>
-      <div class="row-gap mt-sm">
-        <button type="button" class="btn btn-sm btn-emerald" id="popup-approve-plan">Approve</button>
-        <button type="button" class="btn btn-sm btn-crimson" id="popup-reject-plan">Reject</button>
-      </div>
-    </div>
-  ` : "";
+  const planHTML = plan ? renderPlanCard(plan, { prefix: "popup", resp: state.lastConverseResp }) : "";
 
   feed.innerHTML = turnsHTML + planHTML;
   feed.scrollTop = feed.scrollHeight;
 
   $("popup-approve-plan")?.addEventListener("click", () => resolvePopupPlan(true));
   $("popup-reject-plan")?.addEventListener("click", () => resolvePopupPlan(false));
+  feed.querySelector("[data-toggle-plan-detail]")?.addEventListener("click", (e) => {
+    const pid = e.currentTarget.dataset.togglePlanDetail;
+    state.expandedPlanId = state.expandedPlanId === pid ? null : pid;
+    renderLLMPopupFeed();
+  });
 }
 
 function openLLMPopup() {
@@ -1165,7 +1166,91 @@ function bindWorkflowsEvents() {
 }
 
 // ---------- 4. INTELLIGENCE WORKSPACE ----------
+function parseStepParams(raw) {
+  if (!raw) return "{}";
+  try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return String(raw); }
+}
+
+function renderPlanCard(plan, opts = {}) {
+  if (!plan) return "";
+  const prefix = opts.prefix || "btn";
+  const resp = opts.resp || null;
+  const rawStatus = String(plan.status || "pending_confirmation").toLowerCase();
+  const isPending = rawStatus === "" || rawStatus === "pending_confirmation" || rawStatus === "pending";
+  const isExecuted = rawStatus === "executed" || rawStatus === "approved" || rawStatus === "completed";
+  const steps = Array.isArray(plan.steps) ? plan.steps : [];
+  const expanded = state.expandedPlanId === plan.plan_id;
+  const badgeClass = isPending ? "pill-copper" : isExecuted ? "pill-emerald" : "pill-crimson";
+  const badgeLabel = isPending ? "PENDING PLAN" : isExecuted ? "PLAN EXECUTED" : "PLAN REJECTED";
+  const approveId = prefix === "popup" ? "popup-approve-plan" : "btn-approve-plan";
+  const rejectId = prefix === "popup" ? "popup-reject-plan" : "btn-reject-plan";
+  const executedActions = Array.isArray(resp?.executed_actions) ? resp.executed_actions : [];
+  const hitlTickets = Array.isArray(resp?.pending_approvals) ? resp.pending_approvals : [];
+
+  return `
+    <div class="approval-card">
+      <div class="row-gap">
+        <span class="pill ${badgeClass}">${badgeLabel}</span>
+        <span class="pill pill-sapphire">${steps.length} ${steps.length === 1 ? "step" : "steps"}</span>
+      </div>
+      <p class="secondary fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 18))}</p>
+      <div class="row-gap mt-sm">
+        <button type="button" class="btn btn-sm btn-ghost" data-toggle-plan-detail="${esc(plan.plan_id)}">
+          ${expanded ? "Ocultar detalle" : "Ver detalle"}
+        </button>
+        ${isPending ? `
+          <button type="button" class="btn btn-sm btn-emerald" id="${approveId}" data-plan-id="${esc(plan.plan_id)}">Approve</button>
+          <button type="button" class="btn btn-sm btn-crimson" id="${rejectId}" data-plan-id="${esc(plan.plan_id)}">Reject</button>
+        ` : ""}
+      </div>
+      ${expanded ? `
+        <div class="plan-detail-box mt-sm">
+          <div class="kv-grid mb-sm">
+            <span class="kv-key">Plan ID</span><span class="kv-val mono fs-xs">${esc(plan.plan_id || "—")}</span>
+            <span class="kv-key">Plan Hash</span><span class="kv-val mono fs-xs">${esc(shortHash(plan.plan_hash || "", 24))}</span>
+            <span class="kv-key">Status</span><span class="kv-val mono fs-xs">${esc(rawStatus)}</span>
+          </div>
+          ${steps.length === 0 ? `<div class="muted fs-xs">No structured steps attached.</div>` : steps.map((st, idx) => `
+            <div class="plan-step-card">
+              <div class="row-gap">
+                <span class="mono fs-xs fw-bold">#${esc(st.step_index || (idx + 1))}</span>
+                <span class="pill pill-sapphire">${esc(st.kind || "wasm_skill")}</span>
+                <span class="mono fs-xs">${esc(st.target || "")}</span>
+              </div>
+              <div class="fs-xs secondary my-xs">${esc(st.rationale || "No rationale provided.")}</div>
+              ${st.parameters_json ? `<pre class="code-box fs-xs">${esc(parseStepParams(st.parameters_json))}</pre>` : ""}
+            </div>
+          `).join("")}
+        </div>
+      ` : ""}
+      ${!isPending && (executedActions.length > 0 || hitlTickets.length > 0) ? `
+        <div class="section-sep mt-sm">
+          <span class="eyebrow">EXECUTION OUTCOMES</span>
+          <div class="stack-xs mt-xs">
+            ${executedActions.map((a) => `
+              <div class="row-gap fs-xs">
+                <span class="pill ${a.status === "succeeded" ? "pill-emerald" : "pill-crimson"}">${esc(a.status || "done")}</span>
+                <span class="mono">${esc(a.target || a.action_id || "action")}</span>
+              </div>
+            `).join("")}
+            ${hitlTickets.map((tk) => `
+              <div class="row-gap fs-xs">
+                <span class="pill pill-copper">HITL PENDING</span>
+                <span class="mono">${esc(tk.target || tk.approval_id || "approval")}</span>
+              </div>
+            `).join("")}
+          </div>
+        </div>
+      ` : ""}
+    </div>
+  `;
+}
+
 async function loadSession(id) {
+  if (state.activeSessionId && state.activeSessionId !== id) {
+    state.lastConverseResp = null;
+    state.expandedPlanId = null;
+  }
   state.activeSessionId = id;
   try {
     const resp = await apiGet(`/api/intelligence/sessions/get?session_id=${encodeURIComponent(id)}`);
@@ -1177,7 +1262,9 @@ function renderIntelligence() {
   const cog = state.config?.cognitive || {};
   const airgap = state.health?.airgap_mode;
   const turns = state.activeSession?.turns || [];
-  const plan = state.lastConverseResp?.pending_plan || state.lastConverseResp?.plan || null;
+  const respForSession = (state.lastConverseResp && (!state.lastConverseResp.session_id || state.lastConverseResp.session_id === state.activeSessionId))
+    ? state.lastConverseResp : null;
+  const plan = respForSession?.pending_plan || respForSession?.plan || null;
   const showRail = state.showIntelSessions || state.showIntelContext;
 
   return `
@@ -1206,7 +1293,7 @@ function renderIntelligence() {
               <div class="empty-state"><strong>Express an operational goal or run a direct command</strong>All proposals pass through PlanGate and PolicyGate before execution.</div>
             ` : turns.map((t) => `
               <div class="chat-turn ${String(t.role).toLowerCase() === "user" ? "user" : ""}">
-                <div class="chat-turn-hdr"><span>${String(t.role).toLowerCase() === "user" ? "OPERATOR" : "═(●)═ VRAXTER"}</span><span>${fmtTime(t.timestamp)}</span></div>
+                <div class="chat-turn-hdr"><span>${String(t.role).toLowerCase() === "user" ? esc(t.principal_id || "OPERATOR") : "═(●)═ VRAXTER"}</span><span>${fmtTime(t.timestamp)}</span></div>
                 <div class="chat-turn-body">${esc(t.content || "")}</div>
               </div>
             `).join("")}
@@ -1231,9 +1318,13 @@ function renderIntelligence() {
               <section class="panel intel-rail-sessions">
                 <div class="panel-header">
                   <h3>Sessions</h3>
-                  <button id="btn-new-session" class="btn btn-sm btn-copper">+ New</button>
+                  <span class="mono muted fs-xs">${state.sessions.length}</span>
                 </div>
                 <div class="panel-body scroll-y stack-xs">
+                  <form id="intel-new-session-form" class="row-gap mb-xs">
+                    <input id="intel-new-title" type="text" placeholder="Session title (optional)..." class="flex-1">
+                    <button type="submit" id="btn-new-session" class="btn btn-sm btn-copper">+ New</button>
+                  </form>
                   ${state.sessions.length === 0 ? `<div class="muted fs-sm">No sessions yet.</div>` : state.sessions.map((s) => `
                     <button class="nav-item ${s.session_id === state.activeSessionId ? "active" : ""}" data-load-session="${esc(s.session_id)}">
                       <span class="nav-text">${esc(s.title || shortHash(s.session_id, 18))}</span>
@@ -1247,16 +1338,7 @@ function renderIntelligence() {
               <section class="panel intel-rail-context">
                 <div class="panel-header"><h3>PlanGate &amp; Context</h3></div>
                 <div class="panel-body scroll-y stack-md">
-                  ${plan ? `
-                    <div class="approval-card">
-                      <span class="eyebrow">PENDING PLAN</span>
-                      <p class="secondary fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 16))}</p>
-                      <div class="row-gap mt-sm">
-                        <button class="btn btn-sm btn-emerald" id="btn-approve-plan" data-plan-id="${esc(plan.plan_id)}">Approve</button>
-                        <button class="btn btn-sm btn-crimson" id="btn-reject-plan" data-plan-id="${esc(plan.plan_id)}">Reject</button>
-                      </div>
-                    </div>
-                  ` : `<div class="muted fs-sm">No pending execution plan.</div>`}
+                  ${plan ? renderPlanCard(plan, { prefix: "btn", resp: respForSession }) : `<div class="muted fs-sm">No pending execution plan.</div>`}
                   <div class="section-sep">
                     <span class="eyebrow mb-sm">CONTEXT</span>
                     <div class="kv-grid">
@@ -1278,14 +1360,30 @@ function renderIntelligence() {
 function bindIntelligenceEvents() {
   $("btn-toggle-sessions")?.addEventListener("click", () => { state.showIntelSessions = !state.showIntelSessions; renderCurrentView(); });
   $("btn-toggle-context")?.addEventListener("click", () => { state.showIntelContext = !state.showIntelContext; renderCurrentView(); });
-  $("btn-new-session")?.addEventListener("click", async () => {
+  $("intel-new-session-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
     try {
-      const resp = await apiPost("/api/intelligence/sessions/create", { title: `Session ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` });
-      if (resp?.session?.session_id) { state.sessions.unshift(resp.session); await loadSession(resp.session.session_id); renderCurrentView(); }
-    } catch (e) { showToast(e.message, "error"); }
+      const customTitle = ($("intel-new-title")?.value || "").trim();
+      const title = customTitle || `Session ${new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+      const resp = await apiPost("/api/intelligence/sessions/create", { title });
+      if (resp?.session?.session_id) {
+        state.sessions.unshift(resp.session);
+        state.lastConverseResp = null;
+        state.expandedPlanId = null;
+        await loadSession(resp.session.session_id);
+        renderCurrentView();
+      }
+    } catch (err) { showToast(err.message, "error"); }
   });
   document.querySelectorAll("[data-load-session]").forEach((b) => {
     b.addEventListener("click", async () => { await loadSession(b.dataset.loadSession); renderCurrentView(); });
+  });
+  document.querySelectorAll("[data-toggle-plan-detail]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const pid = b.dataset.togglePlanDetail;
+      state.expandedPlanId = state.expandedPlanId === pid ? null : pid;
+      renderCurrentView();
+    });
   });
   $("intel-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1311,8 +1409,13 @@ function bindIntelligenceEvents() {
 
 async function resolveIntelPlan(planId, approved) {
   try {
-    state.lastConverseResp = await apiPost("/api/intelligence/resolve-plan", { session_id: state.activeSessionId, plan_id: planId, approved });
-    showToast(approved ? "Plan approved." : "Plan rejected.", "ok");
+    const resp = await apiPost("/api/intelligence/resolve-plan", { session_id: state.activeSessionId, plan_id: planId, approved });
+    if (resp?.plan && !resp.plan.status) resp.plan.status = approved ? "executed" : "rejected";
+    if (!resp?.plan && state.lastConverseResp?.plan) {
+      resp.plan = { ...state.lastConverseResp.plan, status: approved ? "executed" : "rejected" };
+    }
+    state.lastConverseResp = resp;
+    showToast(approved ? "Plan approved & executed." : "Plan rejected.", "ok");
     await loadSession(state.activeSessionId);
     await syncCoreState();
     renderCurrentView();

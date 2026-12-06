@@ -221,6 +221,7 @@ func (b *BFF) requireAuth(mutating bool, perm rbacPerm, next func(http.ResponseW
 			writeJSONError(w, http.StatusForbidden, "RBAC denied: role "+sess.Role+" lacks "+string(perm)+" authority")
 			return
 		}
+		r = r.WithContext(context.WithValue(r.Context(), principalCtxKey{}, sess.Operator))
 		next(w, r, sess)
 	}
 }

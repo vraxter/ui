@@ -920,3 +920,23 @@ pre.code-block {
   flex-direction: column;
 }
 .drawer-body { flex: 1; overflow-y: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+
+/* PlanGate Detailed Step Inspector */
+.plan-detail-box {
+  background: var(--bg-root);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  padding: 10px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plan-step-card {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-left: 2px solid var(--copper-base);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
+}
+.fw-bold { font-weight: 600; }
+.mt-xs { margin-top: 6px; }

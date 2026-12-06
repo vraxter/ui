@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
@@ -279,8 +280,14 @@ func (b *BFF) handleEmbeddedAsset(path, contentType string) http.HandlerFunc {
 	}
 }
 
+type principalCtxKey struct{}
+
 func (b *BFF) rpcCtx(r *http.Request) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(r.Context(), b.rpcTimeout)
+	ctx, cancel := context.WithTimeout(r.Context(), b.rpcTimeout)
+	if op, ok := ctx.Value(principalCtxKey{}).(string); ok && strings.TrimSpace(op) != "" {
+		ctx = metadata.AppendToOutgoingContext(ctx, "x-vraxter-act-as", strings.TrimSpace(op))
+	}
+	return ctx, cancel
 }
 
 func decodeLimitedJSON(r *http.Request, dst any) error {
