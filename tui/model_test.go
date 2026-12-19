@@ -564,10 +564,13 @@ func TestSlashCommandsConverseStreamHITLAndDecisionBridge(t *testing.T) {
 		t.Fatalf("expected active HITL ticket from snapshot")
 	}
 	hitlView := stripANSI(m.View().Content)
-	for _, want := range []string{"MANUAL EXECUTION APPROVAL REQUIRED", "AWAITING APPROVAL", "[+] ACCEPT [ENTER]"} {
+	for _, want := range []string{"MANUAL EXECUTION APPROVAL REQUIRED", "AWAITING APPROVAL", "[+] ACCEPT", "[x] DENY [ESC]"} {
 		if !strings.Contains(hitlView, want) {
 			t.Errorf("HITL view missing %q", want)
 		}
+	}
+	if m.decisionIdx != decisionReject {
+		t.Fatalf("expected fail-safe HITL default decisionReject, got %v", m.decisionIdx)
 	}
 
 	// Navigate right -> left -> mouse click AMEND -> Esc amend -> keyboard AMEND + submit

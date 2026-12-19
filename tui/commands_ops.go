@@ -53,7 +53,18 @@ func queryAuditCmd(parent context.Context, client *rpc.Client, kind string, limi
 		}
 		ctx, cancel := context.WithTimeout(parent, 8*time.Second)
 		defer cancel()
-		entries, err := client.QueryAudit(ctx, kind, 0, limit)
+		var afterSeq uint64
+		if kind == "" && limit > 0 {
+			if v, err := client.VerifyChain(ctx); err == nil && v.GetLastSeq() > uint64(limit) {
+				afterSeq = v.GetLastSeq() - uint64(limit)
+			}
+		}
+		entries, err := client.QueryAudit(ctx, kind, afterSeq, limit)
+		if err == nil && len(entries) > 1 {
+			for i, j := 0, len(entries)-1; i < j; i, j = i+1, j-1 {
+				entries[i], entries[j] = entries[j], entries[i]
+			}
+		}
 		return auditQueriedMsg{entries: entries, err: err}
 	}
 }

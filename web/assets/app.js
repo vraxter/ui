@@ -168,9 +168,19 @@ function flattenReportFindings(obj) {
   if (Array.isArray(obj.results)) {
     const out = [];
     obj.results.forEach((r) => {
-      const target = r?.url || r?.host || r?.endpoint || r?.target || "—";
+      const target = r?.addr || r?.url || r?.host || r?.endpoint || r?.target || "—";
       (Array.isArray(r?.findings) ? r.findings : []).forEach((f) => {
-        out.push({ ...f, url: f.url || target });
+        if (typeof f === "string") {
+          out.push({
+            severity: String(r?.severity || obj.overall_severity || "WARN").toUpperCase(),
+            control_id: r?.tls_version ? "TLS-CERT" : "TLS-PROBE",
+            url: target,
+            message: f,
+            remediation: r?.reachable === false ? "Verify endpoint reachability, TLS certificate chain, and NetShield allowlist." : "",
+          });
+        } else if (f && typeof f === "object") {
+          out.push({ ...f, url: f.url || target });
+        }
       });
     });
     return out;

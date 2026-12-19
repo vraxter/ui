@@ -26,7 +26,7 @@ func (m Model) renderTopBar(width int) string {
 	}
 	led := lipgloss.NewStyle().Foreground(ledColor).Bold(true).Render("━")
 	title := lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render("VRAXTER WORKSTATION")
-	ver := lipgloss.NewStyle().Foreground(theme.Ash).Render(" // TUI v1.2")
+	ver := lipgloss.NewStyle().Foreground(theme.Ash).Render(" // TUI")
 	sep := lipgloss.NewStyle().Foreground(theme.Slate).Render("  │  ")
 
 	vertical := strings.ToUpper(defaultDash(m.scope.VerticalID))
@@ -112,12 +112,16 @@ func (m Model) renderHeroCard(width int) string {
 			return lipgloss.NewStyle().Foreground(theme.LedCrimson).Bold(true).Render("● ") +
 				lipgloss.NewStyle().Foreground(theme.Stone).Render("Daemon Degraded")
 		}
+		posture := "Allowlist"
+		if strings.Contains(strings.ToUpper(m.metrics.IsolationMode), "AIRGAP") {
+			posture = "Zero-Egress"
+		}
 		if compact {
 			return lipgloss.NewStyle().Foreground(theme.LedEmerald).Bold(true).Render("● ") +
-				lipgloss.NewStyle().Foreground(theme.Stone).Render("Ready · Zero-Egress")
+				lipgloss.NewStyle().Foreground(theme.Stone).Render("Ready · "+posture)
 		}
 		return lipgloss.NewStyle().Foreground(theme.LedEmerald).Bold(true).Render("━ ● ") +
-			lipgloss.NewStyle().Foreground(theme.Stone).Render("System Ready · Zero-Egress")
+			lipgloss.NewStyle().Foreground(theme.Stone).Render("System Ready · "+posture)
 	}
 
 	engineLabel := lipgloss.NewStyle().Foreground(theme.LedEmerald).Render("Deterministic Fast-Path") +
