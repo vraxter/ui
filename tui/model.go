@@ -319,7 +319,7 @@ func (m Model) View() tea.View {
 	} else {
 		v.MouseMode = tea.MouseModeCellMotion
 	}
-	v.WindowTitle = "Vraxter Workstation // v1.3"
+	v.WindowTitle = "Vraxter Workstation // v1.9"
 	v.BackgroundColor = theme.TuiBg
 	v.ForegroundColor = theme.Ivory
 	v.Cursor = m.hardwareCursor(w, middle)

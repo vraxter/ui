@@ -44,11 +44,28 @@ func decodeEd25519Hex(raw string) (ed25519.PublicKey, error) {
 	return ed25519.PublicKey(b), nil
 }
 
+func deriveHubWebURL(registryURL string) string {
+	trimmed := strings.TrimSpace(registryURL)
+	low := strings.ToLower(trimmed)
+	if strings.HasPrefix(low, "file://") {
+		return ""
+	}
+	if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+		base := strings.TrimRight(trimmed, "/")
+		if strings.HasSuffix(strings.ToLower(base), "/registry") {
+			base = base[:len(base)-len("/registry")]
+		}
+		return base
+	}
+	return defaultHubWebURL
+}
+
 func (b *BFF) handleHubSearch(w http.ResponseWriter, r *http.Request, _ *webSession) {
+	hubWebURL := deriveHubWebURL(b.cfg.HubRegistryURL)
 	cli, err := b.newHubClient()
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"registry_url": b.cfg.HubRegistryURL, "hub_web_url": defaultHubWebURL,
+			"registry_url": b.cfg.HubRegistryURL, "hub_web_url": hubWebURL,
 			"available": false, "error": err.Error(), "skills": []any{},
 		})
 		return
@@ -62,13 +79,13 @@ func (b *BFF) handleHubSearch(w http.ResponseWriter, r *http.Request, _ *webSess
 	})
 	if err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{
-			"registry_url": b.cfg.HubRegistryURL, "hub_web_url": defaultHubWebURL,
+			"registry_url": b.cfg.HubRegistryURL, "hub_web_url": hubWebURL,
 			"available": false, "error": err.Error(), "skills": []any{},
 		})
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"registry_url": b.cfg.HubRegistryURL, "hub_web_url": defaultHubWebURL,
+		"registry_url": b.cfg.HubRegistryURL, "hub_web_url": hubWebURL,
 		"available": true, "count": len(entries), "skills": entries,
 	})
 }
