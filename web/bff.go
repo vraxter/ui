@@ -49,6 +49,7 @@ type Config struct {
 	HubRegistryURL        string
 	HubRootPubKeyHex      string
 	HubAuthorPubKeyHex    string
+	HubRootCAPEM          []byte
 	TrustedAuditPubKeyHex string
 	OIDC                  OIDCConfig
 
