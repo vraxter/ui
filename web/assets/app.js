@@ -466,7 +466,7 @@ function updateChrome() {
   }
 
   const tip = av?.last_seq || h?.audit_entries || 0;
-  $("sb-node-meta").textContent = running ? `#${tip} · ${h.airgap_mode ? "Airgap" : "Hybrid"}` : "Offline";
+  $("sb-node-meta").textContent = running ? `#${tip} · ${h.airgap_mode ? "Airgap" : "Networked"}` : "Offline";
 
   $("badge-objectives").textContent = String(state.objectives.length);
   $("badge-capabilities").textContent = String(state.capabilities.length || state.skills.length);
@@ -1154,8 +1154,11 @@ function renderObjectiveDetail() {
     `;
   }
 
-  const pendingNodeApproval = nodes.find((n) => n.approval_id)?.approval_id ||
-    state.approvals.find((a) => extractApprovalMeta(a).objectiveId === o.objective_id)?.approval_id || "";
+  const isPausedHITL = String(o.status || "").toLowerCase() === "paused_hitl";
+  const pendingNodeApproval = isPausedHITL ? (
+    state.approvals.find((a) => extractApprovalMeta(a).objectiveId === o.objective_id)?.approval_id ||
+    nodes.find((n) => n.approval_id && state.approvals.some((a) => a.approval_id === n.approval_id))?.approval_id || ""
+  ) : "";
 
   return `
     <div class="toolbar">
@@ -1677,13 +1680,13 @@ function renderInfrastructure() {
   const rootVal = state.topoRoot || state.blastRadius?.root_node_id || "";
   const depthVal = state.topoDepth || 3;
   return `
-    <div class="grid-even">
+    <div class="stack-md">
       <section class="panel">
         <div class="panel-header"><h3>Local Node</h3>${statusPill(healthy ? "healthy" : "error")}</div>
         <div class="panel-body">
           <div class="kv-grid">
             <span class="kv-key">Scope</span><span class="kv-val mono">${esc(h?.tenant_id || "default")} / ${esc(h?.vertical_id || "secops")}</span>
-            <span class="kv-key">Isolation</span><span class="kv-val mono">${h ? (h.airgap_mode ? "Strict Offline Airgap" : "Hybrid") : "Unavailable"}</span>
+            <span class="kv-key">Isolation</span><span class="kv-val mono">${h ? (h.airgap_mode ? "Strict Offline Airgap" : "Networked Allowlist") : "Unavailable"}</span>
             <span class="kv-key">Audit Chain</span><span class="kv-val mono">#${av?.last_seq || h?.audit_entries || 0} · ${av ? (av.dual_sink_consistent !== false ? "Consistent" : "Drift") : "Unavailable"}</span>
             <span class="kv-key">Circuit</span><span class="kv-val">${statusPill(h?.cognitive_circuit || (healthy ? "closed" : "error"))}</span>
             <span class="kv-key">Transport</span><span class="kv-val mono">gRPC UDS / mTLS 1.3</span>
@@ -1720,31 +1723,42 @@ function renderTopologyGraph(br) {
     (cols[d] = cols[d] || []).push(n);
   });
   const colKeys = Object.keys(cols).map(Number).sort((a, b) => a - b);
-  const nodeW = 178, nodeH = 56, gapX = 58, gapY = 20, padX = 18, padY = 18;
+  const nodeW = 186, nodeH = 56, gapX = 56, gapY = 22, padX = 20;
   const maxRows = Math.max(...colKeys.map((k) => cols[k].length), 1);
-  const svgW = Math.max(520, colKeys.length * nodeW + Math.max(colKeys.length - 1, 0) * gapX + padX * 2);
-  const svgH = Math.max(210, maxRows * nodeH + Math.max(maxRows - 1, 0) * gapY + padY * 2);
+
+  // Reserve vertical headroom when cyclic/back-edges exist so arches never clip or cross boxes.
+  const colIndexByNode = {};
+  colKeys.forEach((k, ci) => cols[k].forEach((n) => { colIndexByNode[n.node_id] = ci; }));
+  const hasBackEdge = edges.some((e) => (colIndexByNode[e.dst_node_id] ?? 0) <= (colIndexByNode[e.src_node_id] ?? 0));
+  const padTop = hasBackEdge ? 48 : 20, padBottom = 20;
+
+  const svgW = Math.max(560, colKeys.length * nodeW + Math.max(colKeys.length - 1, 0) * gapX + padX * 2);
+  const svgH = Math.max(210, maxRows * nodeH + Math.max(maxRows - 1, 0) * gapY + padTop + padBottom);
 
   const pos = {};
   colKeys.forEach((k, colIdx) => {
     const list = cols[k];
     const colH = list.length * nodeH + Math.max(list.length - 1, 0) * gapY;
-    const startY = Math.max(padY, (svgH - colH) / 2);
+    const startY = Math.max(padTop, padTop + ((svgH - padTop - padBottom) - colH) / 2);
     list.forEach((n, rowIdx) => {
       pos[n.node_id] = { x: padX + colIdx * (nodeW + gapX), y: startY + rowIdx * (nodeH + gapY) };
     });
   });
 
-  const edgesSVG = edges.map((e) => {
+  const edgesSVG = edges.map((e, idx) => {
     const a = pos[e.src_node_id], b = pos[e.dst_node_id];
     if (!a || !b) return "";
-    const forward = b.x >= a.x;
-    const x1 = forward ? a.x + nodeW : a.x;
-    const y1 = a.y + nodeH / 2;
-    const x2 = forward ? b.x : b.x + nodeW;
-    const y2 = b.y + nodeH / 2;
-    const mx = (x1 + x2) / 2;
-    return `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--accent-sapphire)" stroke-width="1.5" stroke-opacity="0.7" />`;
+    if (b.x > a.x) {
+      const x1 = a.x + nodeW, y1 = a.y + nodeH / 2;
+      const x2 = b.x, y2 = b.y + nodeH / 2;
+      const mx = (x1 + x2) / 2;
+      return `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--accent-sapphire)" stroke-width="1.5" stroke-opacity="0.72" />`;
+    }
+    // Cyclic back-edge or same-column edge: arch smoothly above the node row.
+    const x1 = a.x + nodeW / 2, y1 = a.y;
+    const x2 = b.x + nodeW / 2, y2 = b.y;
+    const archY = Math.max(10, Math.min(a.y, b.y) - 30 - (idx % 3) * 8);
+    return `<path d="M ${x1} ${y1} C ${x1} ${archY}, ${x2} ${archY}, ${x2} ${y2}" fill="none" stroke="var(--led-amber)" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.85" />`;
   }).join("");
 
   const nodesSVG = nodes.map((n) => {
@@ -2026,18 +2040,35 @@ async function loadHubCatalog(q = "", signal) {
 }
 
 function renderCapabilities() {
-  const rows = state.capabilities.length > 0 ? state.capabilities.map((c) => ({
-    name: c.provider_name || c.capability_id,
-    id: c.capability_id,
-    version: c.provider_version || "1.0.0",
-    tier: c.trust_tier || "signed",
-    mode: c.read_only ? "READ-ONLY" : "MUTATING",
-    readOnly: !!c.read_only,
-  })) : state.skills.map((s) => ({
-    name: s.name, id: s.name, version: s.version || "1.0.0", tier: s.trust_tier || "verified", mode: "VERIFIED", readOnly: true,
-  }));
-  const installedSet = new Set(state.skills.map((s) => String(s.name).toLowerCase()));
   const hub = state.hubCatalog;
+  const hubModeByName = {};
+  (hub?.skills || []).forEach((sk) => {
+    if (sk?.name && sk?.mode) hubModeByName[String(sk.name).toLowerCase()] = String(sk.mode).toLowerCase();
+  });
+  const rows = state.capabilities.length > 0 ? state.capabilities.map((c) => {
+    const name = c.provider_name || c.capability_id;
+    const hubMode = hubModeByName[String(name).toLowerCase()] || hubModeByName[String(c.capability_id).toLowerCase()];
+    const isMutating = c.read_only === false || hubMode === "mutating" || (c.secret_refs && c.secret_refs.length > 0);
+    return {
+      name,
+      id: c.capability_id,
+      version: c.provider_version || "1.0.0",
+      tier: c.trust_tier || "signed",
+      mode: isMutating ? "MUTATING" : "READ-ONLY",
+      readOnly: !isMutating,
+    };
+  }) : state.skills.map((s) => {
+    const hubMode = hubModeByName[String(s.name).toLowerCase()];
+    const isMutating = hubMode === "mutating";
+    return {
+      name: s.name, id: s.name, version: s.version || "1.0.0", tier: s.trust_tier || "verified",
+      mode: isMutating ? "MUTATING" : "READ-ONLY", readOnly: !isMutating,
+    };
+  });
+  const installedSet = new Set(state.skills.map((s) => String(s.name).toLowerCase()));
+  const regURL = String(hub?.registry_url || "");
+  const isFileMirror = regURL.toLowerCase().startsWith("file://");
+  const webHubURL = isFileMirror ? "" : (hub?.hub_web_url || "");
 
   return `
     <div class="tabs-bar">
@@ -2074,10 +2105,10 @@ function renderCapabilities() {
           <button id="btn-hub-search" class="btn btn-sm btn-copper">Search Hub</button>
         </div>
         <div class="toolbar-group">
-          ${String(hub?.registry_url || "").startsWith("file://")
-            ? `<span class="pill pill-sapphire" title="${esc(hub.registry_url)}">Air-Gap Local Mirror</span>`
-            : `<span class="mono muted fs-xs">${esc(hub?.registry_url || "hub.vraxter.io/registry")}</span>`}
-          <a class="btn btn-sm btn-ghost" href="${esc(hub?.hub_web_url || "https://hub.vraxter.io")}" target="_blank" rel="noopener noreferrer">Open Hub Web ↗</a>
+          ${isFileMirror
+            ? `<span class="pill pill-sapphire" title="${esc(regURL)}">Air-Gap Local Mirror</span>`
+            : `<span class="mono muted fs-xs">${esc(regURL || "hub.vraxter.io/registry")}</span>`}
+          ${webHubURL ? `<a class="btn btn-sm btn-ghost" href="${esc(webHubURL)}" target="_blank" rel="noopener noreferrer">Open Hub Web ↗</a>` : ""}
         </div>
       </div>
 

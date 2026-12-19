@@ -157,8 +157,12 @@ func (m *Model) dispatchInput(raw string) tea.Cmd {
 		return verifyAuditCmd(m.ctx, m.client)
 	case "/skills":
 		return listSkillsCmd(m.ctx, m.client)
-	case "/playbooks":
-		return searchPlaybooksCmd(m.ctx, m.client, arg, 10)
+	case "/playbooks", "/playbook":
+		q := strings.TrimSpace(arg)
+		if strings.HasPrefix(strings.ToLower(q), "search ") {
+			q = strings.TrimSpace(q[len("search "):])
+		}
+		return searchPlaybooksCmd(m.ctx, m.client, q, 10)
 	case "/promote":
 		if m.activeSessionID == "" {
 			m.appendEntry(feedEntry{Kind: entryNotice, Author: "NO ACTIVE SESSION", Body: "Attach or create a session before running /promote.", Severity: "warn", Timestamp: time.Now()})
@@ -171,7 +175,10 @@ func (m *Model) dispatchInput(raw string) tea.Cmd {
 		m.inspectorOpen = true
 		m.inspectorTab = tabTopo
 		m.focus = focusInspector
-		root := arg
+		root := strings.TrimSpace(arg)
+		if strings.HasPrefix(strings.ToLower(root), "blast ") {
+			root = strings.TrimSpace(root[len("blast "):])
+		}
 		if root == "" {
 			root = "edge-gw-01"
 		}
