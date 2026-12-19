@@ -1643,7 +1643,10 @@ function renderSecOps() {
       </section>
 
       <section class="panel">
-        <div class="panel-header"><h3>Security Authority Events</h3></div>
+        <div class="panel-header">
+          <h3>Security Authority Events</h3>
+          ${state.approvals.length > 0 ? `<button id="btn-secops-hitl" class="btn btn-sm btn-ghost"><span class="pill pill-amber">${state.approvals.length} Pending HITL</span></button>` : ""}
+        </div>
         <div class="panel-body">
           ${securityAudit.length === 0 ? `<div class="empty-state"><strong>No policy escalations recorded</strong>External findings arrive only via verified Operational Skills.</div>` : `
             <div class="timeline">
@@ -1663,6 +1666,7 @@ function renderSecOps() {
 }
 
 function bindSecOpsEvents() {
+  $("btn-secops-hitl")?.addEventListener("click", () => navigate("overview"));
   $("btn-pb-search")?.addEventListener("click", async () => {
     try {
       const resp = await apiGet(`/api/intelligence/playbooks?q=${encodeURIComponent($("pb-search").value.trim())}`);
@@ -1726,11 +1730,29 @@ function renderTopologyGraph(br) {
   const nodeW = 186, nodeH = 56, gapX = 56, gapY = 22, padX = 20;
   const maxRows = Math.max(...colKeys.map((k) => cols[k].length), 1);
 
-  // Reserve vertical headroom when cyclic/back-edges exist so arches never clip or cross boxes.
-  const colIndexByNode = {};
-  colKeys.forEach((k, ci) => cols[k].forEach((n) => { colIndexByNode[n.node_id] = ci; }));
-  const hasBackEdge = edges.some((e) => (colIndexByNode[e.dst_node_id] ?? 0) <= (colIndexByNode[e.src_node_id] ?? 0));
-  const padTop = hasBackEdge ? 48 : 20, padBottom = 20;
+  // Reserve vertical headroom (top and/or bottom) when cyclic/back-edges exist
+  // so arches never clip or cross sibling cards in multi-row columns.
+  const colIndexByNode = {}, rowIndexByNode = {}, colLenByNode = {};
+  colKeys.forEach((k, ci) => {
+    const list = cols[k];
+    list.forEach((n, ri) => {
+      colIndexByNode[n.node_id] = ci;
+      rowIndexByNode[n.node_id] = ri;
+      colLenByNode[n.node_id] = list.length;
+    });
+  });
+  let hasTopBackEdge = false, hasBottomBackEdge = false;
+  edges.forEach((e) => {
+    const sc = colIndexByNode[e.src_node_id] ?? 0, dc = colIndexByNode[e.dst_node_id] ?? 0;
+    if (dc <= sc) {
+      const sr = rowIndexByNode[e.src_node_id] ?? 0;
+      const slen = colLenByNode[e.src_node_id] ?? 1;
+      if (sr > 0 && sr >= slen - 1) hasBottomBackEdge = true;
+      else if (sr === 0) hasTopBackEdge = true;
+      else hasBottomBackEdge = true;
+    }
+  });
+  const padTop = hasTopBackEdge ? 48 : 20, padBottom = hasBottomBackEdge ? 52 : 20;
 
   const svgW = Math.max(560, colKeys.length * nodeW + Math.max(colKeys.length - 1, 0) * gapX + padX * 2);
   const svgH = Math.max(210, maxRows * nodeH + Math.max(maxRows - 1, 0) * gapY + padTop + padBottom);
@@ -1754,7 +1776,24 @@ function renderTopologyGraph(br) {
       const mx = (x1 + x2) / 2;
       return `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--accent-sapphire)" stroke-width="1.5" stroke-opacity="0.72" />`;
     }
-    // Cyclic back-edge or same-column edge: arch smoothly above the node row.
+    const sr = rowIndexByNode[e.src_node_id] ?? 0;
+    const slen = colLenByNode[e.src_node_id] ?? 1;
+    const sc = colIndexByNode[e.src_node_id] ?? 0, dc = colIndexByNode[e.dst_node_id] ?? 0;
+    // Middle-row direct back-edge to adjacent left column: route cleanly through open inter-column corridor.
+    if (sr > 0 && sr < slen - 1 && dc === sc - 1) {
+      const x1 = a.x, y1 = a.y + nodeH / 2;
+      const x2 = b.x + nodeW, y2 = b.y + nodeH / 2;
+      const mx = (x1 + x2) / 2;
+      return `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--led-amber)" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.85" />`;
+    }
+    // Bottom-row (or lower-half) cyclic back-edge: arch cleanly BELOW the column so it never crosses sibling cards.
+    if (sr > 0) {
+      const x1 = a.x + nodeW / 2, y1 = a.y + nodeH;
+      const x2 = b.x + nodeW / 2, y2 = b.y + nodeH;
+      const archY = Math.min(svgH - 8, Math.max(a.y, b.y) + nodeH + 30 + (idx % 3) * 8);
+      return `<path d="M ${x1} ${y1} C ${x1} ${archY}, ${x2} ${archY}, ${x2} ${y2}" fill="none" stroke="var(--led-amber)" stroke-width="1.5" stroke-dasharray="4 3" stroke-opacity="0.85" />`;
+    }
+    // Top-row cyclic back-edge or same-column edge: arch smoothly above the node row.
     const x1 = a.x + nodeW / 2, y1 = a.y;
     const x2 = b.x + nodeW / 2, y2 = b.y;
     const archY = Math.max(10, Math.min(a.y, b.y) - 30 - (idx % 3) * 8);

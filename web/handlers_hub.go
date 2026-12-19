@@ -2,6 +2,8 @@ package web
 
 import (
 	"crypto/ed25519"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/hex"
 	"errors"
 	"net/http"
@@ -12,6 +14,17 @@ import (
 )
 
 const defaultHubWebURL = "https://hub.vraxter.io"
+
+func buildHubTLSConfig(caPEM []byte) (*tls.Config, error) {
+	if len(caPEM) == 0 {
+		return nil, nil
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(caPEM) {
+		return nil, errors.New("hub root CA PEM contains no valid certificates")
+	}
+	return &tls.Config{MinVersion: tls.VersionTLS12, RootCAs: pool}, nil
+}
 
 func (b *BFF) newHubClient() (*hubclient.Client, error) {
 	if strings.TrimSpace(b.cfg.HubRegistryURL) == "" {
@@ -29,10 +42,15 @@ func (b *BFF) newHubClient() (*hubclient.Client, error) {
 		}
 		authorKeys = append(authorKeys, pub)
 	}
+	tlsCfg, err := buildHubTLSConfig(b.cfg.HubRootCAPEM)
+	if err != nil {
+		return nil, err
+	}
 	return hubclient.New(hubclient.Config{
 		RegistryURL:      strings.TrimSpace(b.cfg.HubRegistryURL),
 		PinnedHubKeys:    []ed25519.PublicKey{hubPub},
 		PinnedAuthorKeys: authorKeys,
+		TLSConfig:        tlsCfg,
 	})
 }
 
