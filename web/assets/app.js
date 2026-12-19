@@ -26,8 +26,10 @@ const state = {
   sseConnected: false,
   liveEvents: [],
   health: null,
+  healthError: null,
   config: null,
   auditVerify: null,
+  auditVerifyError: null,
   auditEntries: [],
   objectives: [],
   selectedObjectiveId: null,
@@ -60,6 +62,8 @@ const state = {
   showIntelContext: true,
   playbooks: [],
   blastRadius: null,
+  topoRoot: "",
+  topoDepth: 3,
   evidenceBundle: null,
   evidenceVerify: null,
   evidenceViewMode: "executive",
@@ -92,11 +96,148 @@ function shortHash(s, n = 14) {
   return str.length > n ? `${str.slice(0, n)}…` : str;
 }
 
-function fmtTime(iso) {
-  if (!iso) return "—";
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
+function fmtTime(val) {
+  if (val == null || val === "" || val === 0 || val === "0") return "—";
+  let d = null;
+  if (typeof val === "number" || /^\d{9,}$/.test(String(val).trim())) {
+    const n = Number(val);
+    if (!Number.isFinite(n) || n <= 0) return "—";
+    if (n > 1e15) d = new Date(Math.floor(n / 1e6));
+    else if (n > 1e12) d = new Date(n);
+    else d = new Date(n * 1000);
+  } else {
+    d = new Date(val);
+  }
+  if (!d || Number.isNaN(d.getTime())) return String(val);
   return d.toLocaleString(undefined, { hour12: false, month: "short", day: "2-digit", hour: "2-digit", minute: "2-digit" });
+}
+
+function decodeBase64JSON(raw) {
+  if (!raw) return null;
+  if (typeof raw === "object") return raw;
+  const s = String(raw).trim();
+  if (!s) return null;
+  try {
+    if (s.startsWith("{") || s.startsWith("[")) return JSON.parse(s);
+    const bin = atob(s);
+    const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+    const decoded = new TextDecoder("utf-8").decode(bytes);
+    return JSON.parse(decoded);
+  } catch {
+    return null;
+  }
+}
+
+function extractApprovalMeta(t) {
+  const prop = t?.proposal || {};
+  const params = decodeBase64JSON(prop.parameters_json || t?.parameters_json);
+  const capability = prop.target || t?.skill_name || t?.capability || "Protected Operation";
+  const actionKind = prop.action_kind || "wasm_skill";
+  const secrets = Array.isArray(prop.secret_refs) ? prop.secret_refs : [];
+  const controls = Array.isArray(params?.control_ids) ? params.control_ids : [];
+  const title = params?.title || "";
+  const severity = params?.severity || "";
+  const summary = params?.summary || "";
+  const targetUrl = params?.webhook_url || params?.url || params?.endpoint || "";
+  const rationale = prop.rationale || t?.rationale || "";
+  const policyReason = t?.reason || "";
+  let objectiveId = "";
+  const m = String(prop.event_id || rationale).match(/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/i);
+  if (m) objectiveId = m[1];
+  return {
+    capability,
+    actionKind,
+    params,
+    title,
+    severity,
+    summary,
+    targetUrl,
+    controls,
+    secrets,
+    rationale,
+    policyReason,
+    objectiveId,
+    createdAt: fmtTime(t?.created_at_unix_ns || t?.created_at),
+    expiresAt: fmtTime(t?.expires_at_unix_ns || t?.expires_at),
+  };
+}
+
+function flattenReportFindings(obj) {
+  if (!obj || typeof obj !== "object") return [];
+  if (Array.isArray(obj.findings)) return obj.findings;
+  if (Array.isArray(obj.results)) {
+    const out = [];
+    obj.results.forEach((r) => {
+      const target = r?.url || r?.host || r?.endpoint || r?.target || "—";
+      (Array.isArray(r?.findings) ? r.findings : []).forEach((f) => {
+        out.push({ ...f, url: f.url || target });
+      });
+    });
+    return out;
+  }
+  return [];
+}
+
+function extractEvidenceReports(ev) {
+  const reports = [];
+  const mdArtifacts = [];
+  const nodes = Array.isArray(ev?.nodes) ? ev.nodes : [];
+  nodes.forEach((node) => {
+    const out = node?.output;
+    if (!out || typeof out !== "object") return;
+    const directFindings = flattenReportFindings(out);
+    if (directFindings.length > 0 || out.overall_severity) {
+      reports.push({
+        nodeId: node.node_id,
+        skill: out.skill || node.capability || "audit",
+        overallSeverity: String(out.overall_severity || "INFO").toUpperCase(),
+        summary: out.summary || {},
+        findings: directFindings,
+      });
+    }
+    const arts = Array.isArray(out.artifacts) ? out.artifacts : [];
+    arts.forEach((a) => {
+      if (!a || typeof a.content !== "string") return;
+      if (a.media_type === "text/markdown" || String(a.filename || "").endsWith(".md")) {
+        mdArtifacts.push({ filename: a.filename || "report.md", content: a.content, sha256: a.sha256 || "" });
+      } else if ((a.media_type === "application/json" || String(a.filename || "").endsWith(".json")) && directFindings.length === 0 && !out.overall_severity) {
+        try {
+          const parsed = JSON.parse(a.content);
+          const nested = flattenReportFindings(parsed);
+          if (parsed && (nested.length > 0 || parsed.overall_severity || parsed.summary)) {
+            reports.push({
+              nodeId: node.node_id,
+              skill: parsed.skill || node.capability || "audit",
+              overallSeverity: String(parsed.overall_severity || "INFO").toUpperCase(),
+              summary: parsed.summary || {},
+              findings: nested,
+              artifactSha256: a.sha256 || "",
+            });
+          }
+        } catch {}
+      }
+    });
+  });
+  return { reports, mdArtifacts };
+}
+
+function downloadTextFile(filename, content, mime = "text/plain;charset=utf-8") {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function severityPill(sev) {
+  const s = String(sev || "INFO").toUpperCase();
+  let cls = "pill pill-sapphire";
+  if (["FAIL", "CRITICAL", "HIGH"].includes(s)) cls = "pill pill-crimson";
+  else if (["WARN", "WARNING", "MEDIUM"].includes(s)) cls = "pill pill-amber";
+  else if (["PASS", "OK", "LOW"].includes(s)) cls = "pill pill-emerald";
+  return `<span class="${cls}">${esc(s)}</span>`;
 }
 
 function prettyJSON(v) {
@@ -264,28 +405,44 @@ async function syncCoreState() {
     apiGet("/api/audit/query?limit=40"),
   ]);
 
-  if (results[0].status === "fulfilled") state.health = results[0].value?.status || results[0].value;
+  if (results[0].status === "fulfilled") {
+    state.health = results[0].value?.status || results[0].value;
+    state.healthError = null;
+  } else {
+    state.health = null;
+    state.healthError = results[0].reason?.message || "Kernel unreachable";
+  }
   if (results[1].status === "fulfilled") state.config = results[1].value;
-  if (results[2].status === "fulfilled") state.auditVerify = results[2].value;
+  if (results[2].status === "fulfilled") {
+    state.auditVerify = results[2].value;
+    state.auditVerifyError = null;
+  } else {
+    state.auditVerify = null;
+    state.auditVerifyError = results[2].reason?.message || "Verification unavailable";
+  }
   if (results[3].status === "fulfilled") state.objectives = parseObjectivesResponse(results[3].value);
   if (results[4].status === "fulfilled") state.approvals = results[4].value?.tickets || [];
   if (results[5].status === "fulfilled") state.capabilities = Array.isArray(results[5].value) ? results[5].value : [];
   if (results[6].status === "fulfilled") state.skills = results[6].value?.skills || [];
   if (results[7].status === "fulfilled") state.revocations = Array.isArray(results[7].value) ? results[7].value : [];
   if (results[8].status === "fulfilled") state.configHistory = Array.isArray(results[8].value) ? results[8].value : [];
-  if (results[9].status === "fulfilled") state.auditEntries = results[9].value?.entries || [];
+  if (results[9].status === "fulfilled") {
+    const rawEntries = results[9].value?.entries || [];
+    state.auditEntries = [...rawEntries].sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0));
+  }
 
   updateChrome();
   updateLLMPopupContext();
 }
 
 function updateChrome() {
-  const h = state.health || {};
-  const av = state.auditVerify || {};
-  const running = h.running !== false;
+  const h = state.health;
+  const av = state.auditVerify;
+  const running = Boolean(h && h.running !== false);
+  const auditOk = Boolean(av && av.valid !== false);
   $("sb-conn-dot").className = `dot ${running ? "dot-emerald" : "dot-crimson"}`;
-  $("sb-node-dot").className = `dot ${running && av.valid !== false ? "dot-emerald" : "dot-amber"}`;
-  const scopeText = `${state.auth?.tenant_id || h.tenant_id || "default"} / ${state.auth?.vertical_id || h.vertical_id || "secops"}`;
+  $("sb-node-dot").className = `dot ${running && auditOk ? "dot-emerald" : running ? "dot-amber" : "dot-crimson"}`;
+  const scopeText = `${state.auth?.tenant_id || h?.tenant_id || "default"} / ${state.auth?.vertical_id || h?.vertical_id || "secops"}`;
   const opText = state.auth?.operator || "operator";
   $("sb-scope").textContent = scopeText;
   $("sb-scope").title = scopeText;
@@ -298,8 +455,8 @@ function updateChrome() {
     roleEl.className = `pill ${r === "security_admin" || r === "crypto_admin" ? "pill-emerald" : r === "identity_admin" || r === "policy_admin" ? "pill-copper" : "pill-sapphire"}`;
   }
 
-  const tip = av.last_seq || h.audit_entries || 0;
-  $("sb-node-meta").textContent = `#${tip} · ${h.airgap_mode ? "Airgap" : "Hybrid"}`;
+  const tip = av?.last_seq || h?.audit_entries || 0;
+  $("sb-node-meta").textContent = running ? `#${tip} · ${h.airgap_mode ? "Airgap" : "Hybrid"}` : "Offline";
 
   $("badge-objectives").textContent = String(state.objectives.length);
   $("badge-capabilities").textContent = String(state.capabilities.length || state.skills.length);
@@ -682,22 +839,25 @@ async function resolvePopupPlan(approved) {
 
 // ---------- 1. OVERVIEW (Decluttered, Quiet Executive Posture) ----------
 function renderOverview() {
-  const h = state.health || {};
-  const av = state.auditVerify || {};
+  const h = state.health;
+  const av = state.auditVerify;
+  const healthy = Boolean(h && h.running !== false);
+  const auditOk = Boolean(av && av.valid !== false && av.dual_sink_consistent !== false);
   const activeCount = state.objectives.filter((o) => ["running", "planning", "paused_hitl", "reconciliation_required"].includes(String(o.status).toLowerCase())).length;
   const completedCount = state.objectives.filter((o) => String(o.status).toLowerCase() === "completed").length;
 
   const timeline = [
-    ...state.liveEvents.slice(0, 5).map((ev) => ({ seq: "LIVE", kind: ev.kind || "telemetry", summary: ev.event_id || "live event", at: fmtTime(ev.timestamp) })),
-    ...state.auditEntries.slice(0, 7).map((e) => ({ seq: `#${e.seq}`, kind: e.kind, summary: e.summary || e.principal_id || "", at: fmtTime(e.timestamp) })),
+    ...state.liveEvents.slice(0, 5).map((ev) => ({ seq: "LIVE", kind: ev.kind || "telemetry", summary: ev.event_id || "live event", at: fmtTime(ev.timestamp_unix_ns || ev.timestamp) })),
+    ...state.auditEntries.slice(0, 7).map((e) => ({ seq: `#${e.seq}`, kind: e.kind, summary: e.summary || e.principal_id || "", at: fmtTime(e.timestamp_unix_ns || e.timestamp) })),
   ].slice(0, 8);
 
   return `
+    ${state.healthError ? `<div class="inline-error mb-md">Trust Kernel unreachable: ${esc(state.healthError)}</div>` : ""}
     <section class="metric-ribbon">
       <div class="metric-cell">
-        <span class="metric-label"><span class="dot ${h.running !== false ? "dot-emerald" : "dot-crimson"}"></span>System Health</span>
-        <div class="metric-value">${h.running !== false ? "Healthy" : "Degraded"}</div>
-        <span class="metric-sub">${h.airgap_mode ? "Offline Airgap" : "Networked"} · Circuit ${esc(h.cognitive_circuit || "closed")}</span>
+        <span class="metric-label"><span class="dot ${healthy ? "dot-emerald" : "dot-crimson"}"></span>System Health</span>
+        <div class="metric-value">${healthy ? "Healthy" : "Offline"}</div>
+        <span class="metric-sub">${healthy ? `${h.airgap_mode ? "Offline Airgap" : "Networked"} · Circuit ${esc(h.cognitive_circuit || "closed")}` : "Kernel gRPC unavailable"}</span>
       </div>
       <div class="metric-cell">
         <span class="metric-label"><span class="dot dot-sapphire"></span>Objectives</span>
@@ -710,9 +870,9 @@ function renderOverview() {
         <span class="metric-sub">${state.approvals.length > 0 ? "Awaiting operator decision" : "No blocked actions"}</span>
       </div>
       <div class="metric-cell">
-        <span class="metric-label"><span class="dot ${av.valid !== false ? "dot-emerald" : "dot-crimson"}"></span>Audit Ledger</span>
-        <div class="metric-value">#${av.last_seq || h.audit_entries || 0}</div>
-        <span class="metric-sub">${av.valid !== false ? "Ed25519 Dual-Sink OK" : "Verification required"}</span>
+        <span class="metric-label"><span class="dot ${auditOk ? "dot-emerald" : av ? "dot-crimson" : "dot-amber"}"></span>Audit Ledger</span>
+        <div class="metric-value">#${av?.last_seq || h?.audit_entries || 0}</div>
+        <span class="metric-sub">${auditOk ? "Ed25519 Dual-Sink OK" : av ? "Chain verification failed" : "Unavailable"}</span>
       </div>
     </section>
 
@@ -752,16 +912,29 @@ function renderOverview() {
           <button class="btn btn-sm btn-ghost" id="ov-all-audit">Audit log →</button>
         </div>
         <div class="panel-body">
-          ${state.approvals.length > 0 ? state.approvals.slice(0, 3).map((t) => `
+          ${state.approvals.length > 0 ? state.approvals.slice(0, 3).map((t) => {
+            const m = extractApprovalMeta(t);
+            return `
             <div class="approval-card">
               <div class="row-between mb-xs">
-                <strong class="mono fs-sm">${esc(shortHash(t.approval_id, 18))}</strong>
+                <div class="row-gap">
+                  <strong class="mono fs-sm">${esc(m.capability)}</strong>
+                  ${m.severity ? severityPill(m.severity) : ""}
+                </div>
                 ${statusPill(t.state || "pending")}
               </div>
-              <div class="secondary fs-sm mb-sm">${esc(t.skill_name || t.capability || "Protected Operation")} — ${esc(t.rationale || t.reason || "Policy escalation")}</div>
-              <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Review</button>
+              <div class="fs-sm mb-xs">${esc(m.title || m.rationale || m.policyReason || "Protected operation awaiting authorization")}</div>
+              ${m.summary ? `<div class="secondary fs-xs mb-sm">${esc(shortHash(m.summary, 140))}</div>` : ""}
+              <div class="row-between">
+                <div class="row-gap">
+                  ${m.secrets.length > 0 ? `<span class="pill pill-sapphire">Blind Secrets: ${m.secrets.length}</span>` : ""}
+                  <span class="mono muted fs-2xs">${esc(shortHash(t.approval_id, 14))}</span>
+                </div>
+                <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Review &amp; Decide</button>
+              </div>
             </div>
-          `).join("") : ""}
+          `;
+          }).join("") : ""}
           ${timeline.length === 0 ? `<div class="empty-state"><strong>No events yet</strong></div>` : `
             <div class="timeline">
               ${timeline.map((ev) => `
@@ -971,6 +1144,9 @@ function renderObjectiveDetail() {
     `;
   }
 
+  const pendingNodeApproval = nodes.find((n) => n.approval_id)?.approval_id ||
+    state.approvals.find((a) => extractApprovalMeta(a).objectiveId === o.objective_id)?.approval_id || "";
+
   return `
     <div class="toolbar">
       <div class="toolbar-group">
@@ -979,6 +1155,7 @@ function renderObjectiveDetail() {
         ${statusPill(o.status)}
       </div>
       <div class="toolbar-group">
+        ${pendingNodeApproval ? `<button class="btn btn-sm btn-copper" data-inspect-approval="${esc(pendingNodeApproval)}">Review HITL Approval</button>` : ""}
         ${nonTerminal ? `
           <button id="btn-resume-obj" class="btn btn-sm btn-emerald">Resume</button>
           <button id="btn-abort-obj" class="btn btn-sm btn-crimson">Abort</button>
@@ -1131,6 +1308,9 @@ function bindObjectivesEvents() {
     try { await apiPost("/api/operations/objectives/abort", { objective_id: state.selectedObjectiveId, reason: "Aborted from console" }); showToast("Objective aborted.", "ok"); await syncCoreState(); await loadObjectiveDetail(state.selectedObjectiveId); renderCurrentView(); } catch (e) { showToast(e.message, "error"); }
   });
   $("btn-verify-obj-ev")?.addEventListener("click", async () => { await verifyEvidenceFor(state.selectedObjectiveId); state.objectiveTab = "evidence"; renderCurrentView(); });
+  document.querySelectorAll("[data-inspect-approval]").forEach((el) => {
+    el.addEventListener("click", () => openApprovalDrawer(el.dataset.inspectApproval));
+  });
   bindEvidenceCardButtons();
 }
 
@@ -1435,8 +1615,8 @@ function renderSecOps() {
         <div class="panel-header">
           <h3>Offline Playbooks</h3>
           <div class="toolbar-group">
-            <input id="pb-search" type="text" placeholder="Search..." class="w-xs">
-            <button id="btn-pb-search" class="btn btn-sm btn-ghost">Search</button>
+            <input id="pb-search" type="text" placeholder="Search playbooks..." class="w-xs">
+            <button id="btn-pb-search" class="btn btn-sm btn-copper">Search</button>
           </div>
         </div>
         <div class="panel-body">
@@ -1458,7 +1638,7 @@ function renderSecOps() {
                 <div class="timeline-item">
                   <span class="timeline-seq">#${e.seq}</span>
                   <div class="timeline-body"><strong>${esc(e.kind)}</strong><span>${esc(e.summary)}</span></div>
-                  <span class="mono muted fs-2xs">${fmtTime(e.timestamp)}</span>
+                  <span class="mono muted fs-2xs">${fmtTime(e.timestamp_unix_ns || e.timestamp)}</span>
                 </div>
               `).join("")}
             </div>
@@ -1481,18 +1661,21 @@ function bindSecOpsEvents() {
 
 // ---------- 6. INFRASTRUCTURE ----------
 function renderInfrastructure() {
-  const h = state.health || {};
-  const av = state.auditVerify || {};
+  const h = state.health;
+  const av = state.auditVerify;
+  const healthy = Boolean(h && h.running !== false);
+  const rootVal = state.topoRoot || state.blastRadius?.root_node_id || "";
+  const depthVal = state.topoDepth || 3;
   return `
     <div class="grid-even">
       <section class="panel">
-        <div class="panel-header"><h3>Local Node</h3>${statusPill(h.running !== false ? "healthy" : "error")}</div>
+        <div class="panel-header"><h3>Local Node</h3>${statusPill(healthy ? "healthy" : "error")}</div>
         <div class="panel-body">
           <div class="kv-grid">
-            <span class="kv-key">Scope</span><span class="kv-val mono">${esc(h.tenant_id || "default")} / ${esc(h.vertical_id || "secops")}</span>
-            <span class="kv-key">Isolation</span><span class="kv-val mono">${h.airgap_mode ? "Strict Offline Airgap" : "Hybrid"}</span>
-            <span class="kv-key">Audit Chain</span><span class="kv-val mono">#${av.last_seq || h.audit_entries || 0} · ${av.dual_sink_consistent !== false ? "Consistent" : "Drift"}</span>
-            <span class="kv-key">Circuit</span><span class="kv-val">${statusPill(h.cognitive_circuit || "closed")}</span>
+            <span class="kv-key">Scope</span><span class="kv-val mono">${esc(h?.tenant_id || "default")} / ${esc(h?.vertical_id || "secops")}</span>
+            <span class="kv-key">Isolation</span><span class="kv-val mono">${h ? (h.airgap_mode ? "Strict Offline Airgap" : "Hybrid") : "Unavailable"}</span>
+            <span class="kv-key">Audit Chain</span><span class="kv-val mono">#${av?.last_seq || h?.audit_entries || 0} · ${av ? (av.dual_sink_consistent !== false ? "Consistent" : "Drift") : "Unavailable"}</span>
+            <span class="kv-key">Circuit</span><span class="kv-val">${statusPill(h?.cognitive_circuit || (healthy ? "closed" : "error"))}</span>
             <span class="kv-key">Transport</span><span class="kv-val mono">gRPC UDS / mTLS 1.3</span>
           </div>
         </div>
@@ -1502,8 +1685,8 @@ function renderInfrastructure() {
         <div class="panel-header">
           <h3>Topology Blast Radius</h3>
           <div class="toolbar-group">
-            <input id="topo-root" type="text" value="edge-gw-01" placeholder="Root node" class="w-xs">
-            <input id="topo-depth" type="number" value="3" min="1" max="8" class="w-num">
+            <input id="topo-root" type="text" value="${esc(rootVal)}" placeholder="Root node ID..." class="w-sm">
+            <input id="topo-depth" type="number" value="${esc(depthVal)}" min="1" max="8" class="w-num">
             <button id="btn-topo-query" class="btn btn-sm btn-copper">Query</button>
           </div>
         </div>
@@ -1518,34 +1701,86 @@ function renderInfrastructure() {
 function renderTopologyGraph(br) {
   const nodes = br.nodes || [], edges = br.edges || [];
   if (nodes.length === 0) return `<div class="muted fs-sm">No nodes found for <code>${esc(br.root_node_id)}</code>.</div>`;
-  const r = 78, cx = 230, cy = 110, pos = {};
-  nodes.forEach((n, i) => {
-    if (i === 0) pos[n.node_id] = { x: cx, y: cy };
-    else {
-      const ang = ((i - 1) / Math.max(nodes.length - 1, 1)) * Math.PI * 2;
-      pos[n.node_id] = { x: cx + Math.cos(ang) * r * 1.4, y: cy + Math.sin(ang) * r };
-    }
+
+  // Group nodes cleanly by BFS depth (left-to-right layered graph — zero edge-over-text collisions)
+  const depthMap = br.depth_by_node || {};
+  const cols = {};
+  nodes.forEach((n) => {
+    const d = Number(depthMap[n.node_id] ?? (n.node_id === br.root_node_id ? 0 : 1));
+    (cols[d] = cols[d] || []).push(n);
   });
+  const colKeys = Object.keys(cols).map(Number).sort((a, b) => a - b);
+  const nodeW = 178, nodeH = 56, gapX = 58, gapY = 20, padX = 18, padY = 18;
+  const maxRows = Math.max(...colKeys.map((k) => cols[k].length), 1);
+  const svgW = Math.max(520, colKeys.length * nodeW + Math.max(colKeys.length - 1, 0) * gapX + padX * 2);
+  const svgH = Math.max(210, maxRows * nodeH + Math.max(maxRows - 1, 0) * gapY + padY * 2);
+
+  const pos = {};
+  colKeys.forEach((k, colIdx) => {
+    const list = cols[k];
+    const colH = list.length * nodeH + Math.max(list.length - 1, 0) * gapY;
+    const startY = Math.max(padY, (svgH - colH) / 2);
+    list.forEach((n, rowIdx) => {
+      pos[n.node_id] = { x: padX + colIdx * (nodeW + gapX), y: startY + rowIdx * (nodeH + gapY) };
+    });
+  });
+
   const edgesSVG = edges.map((e) => {
     const a = pos[e.src_node_id], b = pos[e.dst_node_id];
-    return a && b ? `<line x1="${a.x}" y1="${a.y}" x2="${b.x}" y2="${b.y}" stroke="var(--accent-sapphire)" stroke-width="1.4" stroke-opacity="0.65" />` : "";
+    if (!a || !b) return "";
+    const forward = b.x >= a.x;
+    const x1 = forward ? a.x + nodeW : a.x;
+    const y1 = a.y + nodeH / 2;
+    const x2 = forward ? b.x : b.x + nodeW;
+    const y2 = b.y + nodeH / 2;
+    const mx = (x1 + x2) / 2;
+    return `<path d="M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}" fill="none" stroke="var(--accent-sapphire)" stroke-width="1.5" stroke-opacity="0.7" />`;
   }).join("");
+
   const nodesSVG = nodes.map((n) => {
-    const p = pos[n.node_id], col = n.drifted ? "var(--led-amber)" : "var(--led-emerald)";
-    return `<g transform="translate(${p.x},${p.y})"><circle r="13" fill="var(--bg-panel)" stroke="${col}" stroke-width="1.8" /><text y="25" text-anchor="middle" fill="var(--text-primary)" font-family="var(--font-mono)" font-size="10">${esc(n.node_id)}</text></g>`;
+    const p = pos[n.node_id];
+    const isRoot = n.node_id === br.root_node_id;
+    const stroke = n.drifted ? "var(--led-amber)" : n.exposed_public ? "var(--copper-light)" : isRoot ? "var(--accent-sapphire)" : "var(--led-emerald)";
+    const badgeText = n.drifted ? "DRIFTED" : n.exposed_public ? "PUBLIC" : (n.kind || "asset").toUpperCase();
+    const badgeColor = n.drifted ? "var(--led-amber)" : n.exposed_public ? "var(--copper-light)" : "var(--text-muted)";
+    return `
+      <g transform="translate(${p.x},${p.y})">
+        <rect width="${nodeW}" height="${nodeH}" rx="5" fill="var(--bg-panel)" stroke="${stroke}" stroke-width="${isRoot ? 1.8 : 1.2}" />
+        <circle cx="13" cy="18" r="3.5" fill="${stroke}" />
+        <text x="23" y="21" fill="var(--text-primary)" font-family="var(--font-mono)" font-size="10.5" font-weight="600">${esc(shortHash(n.node_id, 20))}</text>
+        <text x="13" y="38" fill="var(--text-secondary)" font-family="var(--font-mono)" font-size="9.5">${esc(shortHash(n.kind || "node", 18))}</text>
+        <text x="${nodeW - 10}" y="38" text-anchor="end" fill="${badgeColor}" font-family="var(--font-mono)" font-size="8.5" font-weight="600">${esc(shortHash(badgeText, 12))}</text>
+      </g>
+    `;
   }).join("");
-  return `<div class="dag-canvas"><svg width="460" height="220" viewBox="0 0 460 220">${edgesSVG}${nodesSVG}</svg></div>`;
+
+  return `
+    <div class="topo-canvas">
+      <svg viewBox="0 0 ${svgW} ${svgH}" width="${svgW}" height="${svgH}">${edgesSVG}${nodesSVG}</svg>
+    </div>
+    <div class="topo-legend">
+      <span class="topo-legend-item"><span class="dot dot-emerald"></span>Healthy Asset (${nodes.length} reachable)</span>
+      <span class="topo-legend-item"><span class="dot dot-copper"></span>Public Exposed</span>
+      <span class="topo-legend-item"><span class="dot dot-amber"></span>Config Drift</span>
+      <span class="topo-legend-item"><span class="dot dot-sapphire"></span>${edges.length} Dependencies</span>
+    </div>
+  `;
 }
 
 function bindInfrastructureEvents() {
-  $("btn-topo-query")?.addEventListener("click", async () => {
+  const runQuery = async () => {
     const root = $("topo-root").value.trim();
+    const depth = Number($("topo-depth").value || 3);
     if (!root) return;
+    state.topoRoot = root;
+    state.topoDepth = depth;
     try {
-      state.blastRadius = await apiGet(`/api/topology/blast?root=${encodeURIComponent(root)}&depth=${encodeURIComponent($("topo-depth").value || 3)}`);
+      state.blastRadius = await apiGet(`/api/topology/blast?root=${encodeURIComponent(root)}&depth=${encodeURIComponent(depth)}`);
       renderCurrentView();
     } catch (e) { showToast(e.message, "error"); }
-  });
+  };
+  $("btn-topo-query")?.addEventListener("click", runQuery);
+  $("topo-root")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runQuery(); } });
 }
 
 // ---------- 7. EVIDENCE & AUDIT (Clean 2-Tab View) ----------
@@ -1573,6 +1808,59 @@ function renderEvidenceCard(ev, objId) {
   }
   const assurance = String(ev.assurance_level || "local_host_key");
   const ver = state.evidenceVerify && state.evidenceVerify.objective_id === ev.objective_id ? state.evidenceVerify : null;
+  const { reports, mdArtifacts } = extractEvidenceReports(ev);
+
+  const findingsBlock = reports.length > 0 ? reports.map((rep) => {
+    const sum = rep.summary || {};
+    const failed = sum.failed ?? sum.high_findings ?? rep.findings.filter((f) => ["FAIL", "HIGH", "CRITICAL"].includes(String(f.severity).toUpperCase())).length;
+    const warned = sum.warned ?? sum.warn_findings ?? rep.findings.filter((f) => ["WARN", "WARNING", "MEDIUM"].includes(String(f.severity).toUpperCase())).length;
+    const total = sum.total_findings ?? rep.findings.length;
+    return `
+      <div class="section-sep mt-md">
+        <div class="row-between mb-xs">
+          <div class="row-gap">
+            <span class="eyebrow">EXECUTIVE SECURITY FINDINGS</span>
+            <span class="pill pill-sapphire">${esc(rep.skill)}</span>
+          </div>
+          ${severityPill(rep.overallSeverity)}
+        </div>
+        <div class="exec-summary-strip">
+          <div class="exec-kpi"><span class="exec-kpi-label">Posture</span><span class="exec-kpi-val">${severityPill(rep.overallSeverity)}</span></div>
+          <div class="exec-kpi"><span class="exec-kpi-label">Total Findings</span><span class="exec-kpi-val">${esc(total)}</span></div>
+          <div class="exec-kpi"><span class="exec-kpi-label">Critical / Fail</span><span class="exec-kpi-val ${failed > 0 ? "text-crimson" : "text-emerald"}">${esc(failed)}</span></div>
+          <div class="exec-kpi"><span class="exec-kpi-label">Warnings</span><span class="exec-kpi-val">${esc(warned)}</span></div>
+        </div>
+        ${rep.findings.length === 0 ? `<div class="muted fs-sm">All evaluated security controls passed with zero findings.</div>` : `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead><tr><th>Severity</th><th>Control</th><th>Asset / Scope</th><th>Finding &amp; Remediation</th></tr></thead>
+              <tbody>
+                ${rep.findings.map((f) => {
+                  const target = f.resource || f.document || f.component || f.package || f.url || f.header || f.container || "—";
+                  const msg = f.message || f.rule_name || f.title || f.description || "Security control violation";
+                  return `
+                    <tr>
+                      <td>${severityPill(f.severity)}</td>
+                      <td class="mono muted fs-xs">${esc(f.control_id || "—")}</td>
+                      <td class="mono fs-xs">
+                        ${esc(shortHash(target, 42))}
+                        ${f.line ? `<div class="muted fs-2xs">line ${esc(f.line)}</div>` : ""}
+                        ${f.redacted_preview ? `<div class="pill pill-amber mt-xs">${esc(f.redacted_preview)}</div>` : ""}
+                      </td>
+                      <td>
+                        <strong>${esc(msg)}</strong>
+                        ${f.remediation ? `<div class="finding-rem">${esc(f.remediation)}</div>` : ""}
+                      </td>
+                    </tr>
+                  `;
+                }).join("")}
+              </tbody>
+            </table>
+          </div>
+        `}
+      </div>
+    `;
+  }).join("") : "";
 
   return `
     <section class="panel">
@@ -1584,6 +1872,8 @@ function renderEvidenceCard(ev, objId) {
         <div class="toolbar-group">
           <button class="btn btn-sm ${state.evidenceViewMode === "executive" ? "btn-copper" : "btn-ghost"}" data-ev-mode="executive">Executive</button>
           <button class="btn btn-sm ${state.evidenceViewMode === "technical" ? "btn-copper" : "btn-ghost"}" data-ev-mode="technical">Technical</button>
+          ${mdArtifacts.length > 0 ? `<button class="btn btn-sm btn-ghost" data-dl-ev-md="0">Download .md</button>` : ""}
+          <button class="btn btn-sm btn-ghost" data-dl-ev-json="1">Download .json</button>
           <button class="btn btn-sm btn-emerald" data-verify-ev="${esc(ev.objective_id)}">Verify</button>
         </div>
       </div>
@@ -1601,6 +1891,7 @@ function renderEvidenceCard(ev, objId) {
             <span class="kv-key">Requested By</span><span class="kv-val mono">${esc(ev.requested_by || "—")}</span>
             <span class="kv-key">Generated</span><span class="kv-val mono">${fmtTime(ev.generated_at)}</span>
           </div>
+          ${findingsBlock}
         ` : `
           <div class="kv-grid mb-sm">
             <span class="kv-key">Policy Hash</span><span class="kv-val mono">${esc(ev.policy_hash || "—")}</span>
@@ -1638,7 +1929,7 @@ function renderEvidence() {
       <div class="toolbar">
         <div class="toolbar-group">
           <input id="audit-kind" type="text" value="${esc(state.auditKindFilter)}" placeholder="Filter by event kind..." class="w-md">
-          <button id="btn-audit-filter" class="btn btn-sm btn-ghost">Query</button>
+          <button id="btn-audit-filter" class="btn btn-sm btn-copper">Query</button>
         </div>
         <button id="btn-verify-chain" class="btn btn-sm btn-emerald">Verify Chain</button>
       </div>
@@ -1653,7 +1944,7 @@ function renderEvidence() {
                   <td><span class="pill pill-sapphire">${esc(e.kind)}</span></td>
                   <td class="mono muted">${esc(e.principal_id || "kernel")}</td>
                   <td>${esc(e.summary)}</td>
-                  <td class="mono muted fs-xs">${fmtTime(e.timestamp)}</td>
+                  <td class="mono muted fs-xs">${fmtTime(e.timestamp_unix_ns || e.timestamp)}</td>
                 </tr>
               `).join("") || `<tr><td colspan="5" class="empty-state">No entries matched.</td></tr>`}
             </tbody>
@@ -1668,6 +1959,22 @@ function bindEvidenceCardButtons() {
   document.querySelectorAll("[data-ev-mode]").forEach((b) => { b.addEventListener("click", () => { state.evidenceViewMode = b.dataset.evMode; renderCurrentView(); }); });
   document.querySelectorAll("[data-verify-ev]").forEach((b) => { b.addEventListener("click", async () => { await verifyEvidenceFor(b.dataset.verifyEv); renderCurrentView(); }); });
   document.querySelectorAll("[data-export-ev]").forEach((b) => { b.addEventListener("click", async () => { await verifyEvidenceFor(b.dataset.exportEv); renderCurrentView(); }); });
+  document.querySelectorAll("[data-dl-ev-json]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const ev = state.evidenceBundle || state.objectiveDetail?.evidence;
+      if (!ev) return;
+      downloadTextFile(`vraxter-evidence-${shortHash(ev.bundle_id || "bundle", 12)}.json`, prettyJSON(ev), "application/json;charset=utf-8");
+    });
+  });
+  document.querySelectorAll("[data-dl-ev-md]").forEach((b) => {
+    b.addEventListener("click", () => {
+      const ev = state.evidenceBundle || state.objectiveDetail?.evidence;
+      if (!ev) return;
+      const { mdArtifacts } = extractEvidenceReports(ev);
+      const art = mdArtifacts[Number(b.dataset.dlEvMd || 0)];
+      if (art) downloadTextFile(art.filename, art.content, "text/markdown;charset=utf-8");
+    });
+  });
 }
 
 function bindEvidenceEvents() {
@@ -1682,14 +1989,16 @@ function bindEvidenceEvents() {
       renderCurrentView();
     } catch (e) { showToast(e.message, "error"); }
   });
-  $("btn-audit-filter")?.addEventListener("click", async () => {
+  const runAuditFilter = async () => {
     state.auditKindFilter = $("audit-kind").value.trim();
     try {
       const r = await apiGet(`/api/audit/query?kind=${encodeURIComponent(state.auditKindFilter)}&limit=60`);
-      state.auditEntries = r?.entries || [];
+      state.auditEntries = [...(r?.entries || [])].sort((a, b) => Number(b.seq || 0) - Number(a.seq || 0));
       renderCurrentView();
     } catch (e) { showToast(e.message, "error"); }
-  });
+  };
+  $("btn-audit-filter")?.addEventListener("click", runAuditFilter);
+  $("audit-kind")?.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); runAuditFilter(); } });
 }
 
 // ---------- 8. CAPABILITIES & VRAXTER HUB INTEGRATION (Configuration Mode) ----------
@@ -1755,7 +2064,9 @@ function renderCapabilities() {
           <button id="btn-hub-search" class="btn btn-sm btn-copper">Search Hub</button>
         </div>
         <div class="toolbar-group">
-          <span class="mono muted fs-xs">${esc(hub?.registry_url || "hub.vraxter.io/registry")}</span>
+          ${String(hub?.registry_url || "").startsWith("file://")
+            ? `<span class="pill pill-sapphire" title="${esc(hub.registry_url)}">Air-Gap Local Mirror</span>`
+            : `<span class="mono muted fs-xs">${esc(hub?.registry_url || "hub.vraxter.io/registry")}</span>`}
           <a class="btn btn-sm btn-ghost" href="${esc(hub?.hub_web_url || "https://hub.vraxter.io")}" target="_blank" rel="noopener noreferrer">Open Hub Web ↗</a>
         </div>
       </div>
@@ -1882,13 +2193,30 @@ function renderGovernance() {
     ${state.govTab === "approvals" ? `
       <section class="panel">
         <div class="panel-body">
-          ${state.approvals.length === 0 ? `<div class="empty-state"><strong>No pending approvals</strong>Protected operations escalated by PolicyGate appear here.</div>` : state.approvals.map((t) => `
+          ${state.approvals.length === 0 ? `<div class="empty-state"><strong>No pending approvals</strong>Protected operations escalated by PolicyGate appear here.</div>` : state.approvals.map((t) => {
+            const m = extractApprovalMeta(t);
+            return `
             <div class="approval-card">
-              <div class="row-between mb-xs"><strong class="mono">${esc(t.approval_id)}</strong>${statusPill(t.state || "pending")}</div>
-              <div class="secondary fs-sm mb-sm">${esc(t.skill_name || t.capability || "—")} · ${esc(t.rationale || t.reason || "—")}</div>
-              <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Inspect &amp; Decide</button>
+              <div class="row-between mb-xs">
+                <div class="row-gap">
+                  <strong class="mono">${esc(m.capability)}</strong>
+                  ${m.severity ? severityPill(m.severity) : ""}
+                  <span class="pill pill-sapphire">${esc(m.actionKind)}</span>
+                </div>
+                ${statusPill(t.state || "pending")}
+              </div>
+              <div class="fs-sm mb-xs"><strong>${esc(m.title || m.rationale || "Protected operation")}</strong></div>
+              ${m.summary ? `<div class="secondary fs-xs mb-sm">${esc(m.summary)}</div>` : ""}
+              <div class="row-between">
+                <div class="row-gap">
+                  ${m.secrets.length > 0 ? `<span class="pill pill-sapphire">Blind Secrets: ${esc(m.secrets.join(", "))}</span>` : ""}
+                  <span class="mono muted fs-2xs">Ticket ${esc(shortHash(t.approval_id, 16))} · Expires ${esc(m.expiresAt)}</span>
+                </div>
+                <button class="btn btn-sm btn-copper" data-inspect-approval="${esc(t.approval_id)}">Inspect &amp; Decide</button>
+              </div>
             </div>
-          `).join("")}
+          `;
+          }).join("")}
         </div>
       </section>
     ` : state.govTab === "revocations" ? `
@@ -2036,17 +2364,40 @@ function bindGovernanceEvents() {
 function openApprovalDrawer(approvalId) {
   const t = state.approvals.find((x) => x.approval_id === approvalId);
   if (!t) return;
-  openDrawer("HITL AUTHORIZATION", t.approval_id, `
-    <div class="kv-grid">
-      <span class="kv-key">Capability</span><span class="kv-val mono">${esc(t.skill_name || t.capability || "—")}</span>
-      <span class="kv-key">Requested By</span><span class="kv-val mono">${esc(t.requested_by || "—")}</span>
-      <span class="kv-key">Action Hash</span><span class="kv-val mono">${esc(shortHash(t.action_hash, 32))}</span>
-      <span class="kv-key">Rationale</span><span class="kv-val">${esc(t.rationale || t.reason || "—")}</span>
+  const m = extractApprovalMeta(t);
+  openDrawer("HITL AUTHORIZATION", m.capability, `
+    <div class="hitl-payload-box">
+      <div class="row-between">
+        <div class="row-gap">
+          <span class="pill pill-copper">${esc(m.capability)}</span>
+          ${m.severity ? severityPill(m.severity) : ""}
+          <span class="pill pill-sapphire">${esc(m.actionKind)}</span>
+        </div>
+        ${statusPill(t.state || "pending")}
+      </div>
+      ${m.title ? `<div class="hitl-payload-title">${esc(m.title)}</div>` : ""}
+      ${m.summary ? `<div class="hitl-payload-summary">${esc(m.summary)}</div>` : ""}
+      ${m.targetUrl ? `<div class="mono fs-xs muted">Destination: ${esc(m.targetUrl)}</div>` : ""}
+      ${m.controls.length > 0 ? `<div class="row-gap">${m.controls.map((c) => `<span class="pill">${esc(c)}</span>`).join("")}</div>` : ""}
+      ${m.secrets.length > 0 ? `<div class="row-gap"><span class="pill pill-emerald">SecretBroker Zero-Leak</span>${m.secrets.map((s) => `<span class="pill pill-sapphire">${esc(s)}</span>`).join("")}</div>` : ""}
     </div>
-    <label class="field"><span>Reason</span><input id="apr-reason" type="text" value="Authorized via Operations Console"></label>
+    <div class="kv-grid">
+      <span class="kv-key">Ticket ID</span><span class="kv-val mono fs-xs">${esc(t.approval_id)}</span>
+      <span class="kv-key">Requested By</span><span class="kv-val mono">${esc(t.requested_by || "—")}</span>
+      <span class="kv-key">Created / Expires</span><span class="kv-val mono fs-xs">${esc(m.createdAt)} → ${esc(m.expiresAt)}</span>
+      <span class="kv-key">Action Hash</span><span class="kv-val mono fs-xs">${esc(shortHash(t.action_hash, 32))}</span>
+      <span class="kv-key">Context</span><span class="kv-val fs-xs">${esc(m.rationale || m.policyReason || "—")}</span>
+    </div>
+    ${m.params ? `
+      <details>
+        <summary class="eyebrow">Inspect Raw Action Parameters</summary>
+        <pre class="code-block code-sm mt-xs">${esc(prettyJSON(m.params))}</pre>
+      </details>
+    ` : ""}
+    <label class="field"><span>Approval Decision Note</span><input id="apr-reason" type="text" value="Authorized via Operations Console"></label>
     <label class="field"><span>Offline-Signed Approval JSON (Optional)</span><textarea id="apr-signed" rows="3" class="mono" placeholder="Output of vraxter approval sign"></textarea></label>
     <div class="row-gap">
-      <button id="apr-btn-approve" class="btn btn-emerald flex-1">Approve</button>
+      <button id="apr-btn-approve" class="btn btn-emerald flex-1">Approve &amp; Execute</button>
       <button id="apr-btn-reject" class="btn btn-crimson flex-1">Reject</button>
     </div>
   `);
@@ -2281,8 +2632,10 @@ async function init() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
       state.llmPopupOpen ? closeLLMPopup() : openLLMPopup();
-    } else if (e.key === "Escape" && state.llmPopupOpen) {
-      closeLLMPopup();
+    } else if (e.key === "Escape") {
+      if (state.llmPopupOpen) closeLLMPopup();
+      else if (!$("modal-objective").classList.contains("hidden")) $("modal-objective").classList.add("hidden");
+      else if (!$("detail-drawer").classList.contains("hidden")) closeDrawer();
     }
   });
 

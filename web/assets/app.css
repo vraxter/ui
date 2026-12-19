@@ -123,6 +123,7 @@ html, body {
 .dot-amber    { background: var(--led-amber);   box-shadow: 0 0 6px rgba(223, 158, 66, 0.45); }
 .dot-crimson  { background: var(--led-crimson); box-shadow: 0 0 6px rgba(232, 91, 91, 0.45); }
 .dot-sapphire { background: var(--accent-sapphire); }
+.dot-copper   { background: var(--copper-light); }
 .dot-muted    { background: var(--text-muted); }
 
 /* Refined Pills */
@@ -470,9 +471,24 @@ input:focus, select:focus, textarea:focus {
   flex: 1;
   min-width: 0;
   overflow-y: auto;
-  padding: 24px 26px 84px;
+  padding: 24px 26px 96px;
   width: 100%;
 }
+
+/* Calibrated Dark/Light Scrollbars (no harsh white track on obsidian canvas) */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(176, 114, 87, 0.34) transparent;
+}
+*::-webkit-scrollbar { width: 8px; height: 8px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: rgba(176, 114, 87, 0.32);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: rgba(207, 160, 136, 0.55); background-clip: content-box; }
 
 /* Flat Architectural Metric Ribbon (No Generic Card Soup) */
 .metric-ribbon {
@@ -951,3 +967,78 @@ pre.code-block {
 }
 .fw-bold { font-weight: 600; }
 .mt-xs { margin-top: 6px; }
+
+/* Executive Security Findings & HITL Context Cards */
+.exec-summary-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  padding: 12px 14px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  margin: 14px 0;
+}
+.exec-kpi { display: flex; flex-direction: column; gap: 3px; }
+.exec-kpi-label {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+.exec-kpi-val {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.finding-rem {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 3px;
+  line-height: 1.45;
+}
+.hitl-payload-box {
+  background: var(--bg-root);
+  border: 1px solid var(--copper-hairline);
+  border-left: 2px solid var(--led-amber);
+  border-radius: var(--radius-sm);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.hitl-payload-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  line-height: 1.35;
+}
+.hitl-payload-summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+.topo-canvas {
+  width: 100%;
+  min-height: 250px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 12px;
+}
+.topo-canvas svg { display: block; width: 100%; height: auto; min-width: 480px; }
+.topo-legend {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+.topo-legend-item { display: inline-flex; align-items: center; gap: 5px; }

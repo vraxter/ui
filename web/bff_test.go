@@ -482,3 +482,27 @@ func TestBFF_MultiRoleRBAC_ProposalBuilder_Evidence_SSE_AndSecurity(t *testing.T
 		t.Fatalf("expected 401 after RevokeSession, got %d", r.Code)
 	}
 }
+
+func TestBFF_ExecutiveAssetsAndZeroInlineStyleGuard(t *testing.T) {
+	jsRaw, err := consoleAssets.ReadFile("assets/app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	js := string(jsRaw)
+	for _, needle := range []string{
+		"function extractApprovalMeta(",
+		"function extractEvidenceReports(",
+		"EXECUTIVE SECURITY FINDINGS",
+		"SecretBroker Zero-Leak",
+		"timestamp_unix_ns",
+		"topo-canvas",
+		"Air-Gap Local Mirror",
+	} {
+		if !strings.Contains(js, needle) {
+			t.Errorf("app.js missing expected executive UX helper/marker: %q", needle)
+		}
+	}
+	if strings.Contains(js, "style=") {
+		t.Errorf("app.js must not inject inline style= attributes (strict CSP zero unsafe-inline)")
+	}
+}
