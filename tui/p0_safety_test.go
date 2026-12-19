@@ -2,6 +2,7 @@ package tui
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -18,9 +19,10 @@ func TestP0_HITLDefaultsToDenyAndInspectorDoesNotStealDigits(t *testing.T) {
 			ActionHash:  "abcdef123456",
 			RequestedBy: "local-admin",
 			Proposal: &vraxterv1.ActionProposal{
-				ActionKind: "wasm_skill",
-				Target:     "webhook-incident-dispatch",
-				SecretRefs: []string{"WEBHOOK_AUTH_TOKEN"},
+				ActionKind:     "wasm_skill",
+				Target:         "webhook-incident-dispatch",
+				ParametersJson: []byte(`{"severity":"CRITICAL","title":"EU DORA Violation","summary":"Blocked log4j detected","webhook_url":"https://soar.bank.internal/alert"}`),
+				SecretRefs:     []string{"WEBHOOK_AUTH_TOKEN"},
 			},
 		}},
 	}
@@ -37,6 +39,12 @@ func TestP0_HITLDefaultsToDenyAndInspectorDoesNotStealDigits(t *testing.T) {
 	}
 	if m.activeHITL.Capability != "wasm_skill · secret-broker" {
 		t.Fatalf("expected accurate capability label, got %q", m.activeHITL.Capability)
+	}
+	cardView := stripANSI(renderHITLCard(m.activeHITL, 110))
+	for _, want := range []string{"[CRITICAL]", "EU DORA Violation", "https://soar.bank.internal/alert", "SECRETBROKER ZERO-LEAK: WEBHOOK_AUTH_TOKEN"} {
+		if !strings.Contains(cardView, want) {
+			t.Errorf("expected readable TUI HITL card to contain %q, got:\n%s", want, cardView)
+		}
 	}
 
 	// Pressing Enter immediately MUST resolve as DENY (approved=false), NOT ACCEPT!

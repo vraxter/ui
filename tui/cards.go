@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -175,7 +176,65 @@ func renderHITLCard(h *pendingHITL, width int) string {
 	}, "\n"))
 
 	cols := lipgloss.JoinHorizontal(lipgloss.Top, c1, "   ", c2, "   ", c3)
-	return leftAccent(hdr+"\n\n"+cols, theme.HexApprovalCardBg, theme.HexLedAmber, width)
+	body := hdr + "\n\n" + cols
+	if detail := formatHITLPayloadSummary(h, innerW); detail != "" {
+		body += "\n\n" + detail
+	}
+	return leftAccent(body, theme.HexApprovalCardBg, theme.HexLedAmber, width)
+}
+
+func formatHITLPayloadSummary(h *pendingHITL, innerW int) string {
+	if h == nil || h.Approval == nil || h.Approval.GetProposal() == nil {
+		return ""
+	}
+	prop := h.Approval.GetProposal()
+	var params map[string]any
+	if raw := prop.GetParametersJson(); len(raw) > 0 {
+		_ = json.Unmarshal(raw, &params)
+	}
+	var lines []string
+	strField := func(keys ...string) string {
+		for _, k := range keys {
+			if v, ok := params[k].(string); ok && strings.TrimSpace(v) != "" {
+				return strings.TrimSpace(v)
+			}
+		}
+		return ""
+	}
+	sev := strings.ToUpper(strField("severity"))
+	title := strField("title")
+	if sev != "" || title != "" {
+		lbl := lipgloss.NewStyle().Foreground(theme.Ash).Render("PAYLOAD: ")
+		sevTxt := ""
+		if sev != "" {
+			fg := theme.LedAmber
+			if sev == "CRITICAL" || sev == "HIGH" || sev == "FAIL" {
+				fg = theme.LedCrimson
+			}
+			sevTxt = lipgloss.NewStyle().Foreground(fg).Bold(true).Render("["+sev+"] ")
+		}
+		lines = append(lines, lbl+sevTxt+lipgloss.NewStyle().Foreground(theme.Ivory).Bold(true).Render(clipRunes(title, max(innerW-22, 24))))
+	}
+	if summary := strField("summary", "message"); summary != "" {
+		lines = append(lines, lipgloss.NewStyle().Foreground(theme.Stone).Render("  "+clipRunes(summary, max(innerW-4, 32))))
+	}
+	if dest := strField("webhook_url", "url", "endpoint", "issuer_url"); dest != "" {
+		lines = append(lines, lipgloss.NewStyle().Foreground(theme.Ash).Render("DEST: ")+
+			lipgloss.NewStyle().Foreground(theme.CopperLight).Render(clipRunes(dest, max(innerW-8, 28))))
+	}
+	if refs := prop.GetSecretRefs(); len(refs) > 0 {
+		lines = append(lines, lipgloss.NewStyle().Foreground(theme.LedEmerald).Bold(true).Render("SECRETBROKER ZERO-LEAK: ")+
+			lipgloss.NewStyle().Foreground(theme.Stone).Render(strings.Join(refs, ", ")))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func clipRunes(s string, maxLen int) string {
+	r := []rune(strings.TrimSpace(s))
+	if maxLen <= 1 || len(r) <= maxLen {
+		return string(r)
+	}
+	return string(r[:maxLen-1]) + "…"
 }
 
 func renderHelpCard(width int) string {
