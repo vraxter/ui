@@ -68,11 +68,27 @@ func (b *BFF) handleAuditQuery(w http.ResponseWriter, r *http.Request, _ *webSes
 	if l, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && l > 0 && l <= 200 {
 		limit = l
 	}
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
+	var afterSeq uint64
+	hasAfterSeq := false
+	if raw := strings.TrimSpace(r.URL.Query().Get("after_seq")); raw != "" {
+		if v, err := strconv.ParseUint(raw, 10, 64); err == nil {
+			afterSeq = v
+			hasAfterSeq = true
+		}
+	}
 	ctx, cancel := b.rpcCtx(r)
 	defer cancel()
+	if !hasAfterSeq && kind == "" {
+		if vResp, vErr := b.auditCli.VerifyChain(ctx, &vraxterv1.VerifyChainRequest{
+			TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
+		}); vErr == nil && vResp.GetLastSeq() > uint64(limit) {
+			afterSeq = vResp.GetLastSeq() - uint64(limit)
+		}
+	}
 	resp, err := b.auditCli.QueryAudit(ctx, &vraxterv1.QueryAuditRequest{
 		TenantId: b.cfg.TenantID, VerticalId: b.cfg.VerticalID,
-		Kind: r.URL.Query().Get("kind"), Limit: int32(limit),
+		Kind: kind, AfterSeq: afterSeq, Limit: int32(limit),
 	})
 	writeProtoOrErr(w, resp, err)
 }
