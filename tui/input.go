@@ -73,7 +73,7 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.handleDecisionKey(msg)
 	}
 
-	if m.focus == focusInspector && m.inspectorOpen {
+	if m.focus == focusInspector && m.inspectorOpen && m.composer.Value() == "" {
 		switch k {
 		case "1":
 			m.inspectorTab = tabTopo
@@ -95,6 +95,9 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if m.streaming {
 		return m, nil
+	}
+	if m.focus != focusComposer {
+		m.focus = focusComposer
 	}
 	if !m.composer.Focused() {
 		_ = m.composer.Focus()

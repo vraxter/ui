@@ -131,7 +131,7 @@ func (m Model) renderInputShelf(width int) string {
 // renderDecisionBridge renders the minimal outline HITL/PlanGate approval shelf.
 func (m Model) renderDecisionBridge(boxW int) string {
 	innerW := max(boxW-6, 40)
-	acceptBtn := outlineDecisionButton("[+] ACCEPT [ENTER]", m.decisionIdx == decisionAccept, theme.HexLedEmerald)
+	acceptBtn := outlineDecisionButton("[+] ACCEPT", m.decisionIdx == decisionAccept, theme.HexLedEmerald)
 	rejectBtn := outlineDecisionButton("[x] DENY [ESC]", m.decisionIdx == decisionReject, theme.HexLedCrimson)
 	amendBtn := outlineDecisionButton("[~] AMEND", m.decisionIdx == decisionAmend, theme.HexCopperLight)
 

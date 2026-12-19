@@ -266,18 +266,18 @@ func (m *Model) activateHITLFromTicket(t *vraxterv1.ApprovalTicket) {
 	if t == nil {
 		return
 	}
+	prop := t.GetProposal()
+	capLabel := defaultDash(prop.GetActionKind())
+	if len(prop.GetSecretRefs()) > 0 {
+		capLabel += " · secret-broker"
+	}
 	h := &pendingHITL{
-		IsPlan:      false,
-		Approval:    t,
-		Identifier:  t.GetApprovalId(),
-		Capability:  "wasm_skill · read/scoped",
-		ActionHash:  t.GetActionHash(),
-		Target:      defaultDash(t.GetProposal().GetTarget()),
-		RequestedBy: defaultDash(t.GetRequestedBy()),
-		Rationale:   defaultDash(t.GetProposal().GetRationale()),
+		Approval: t, Identifier: t.GetApprovalId(), Capability: capLabel,
+		ActionHash: t.GetActionHash(), Target: defaultDash(prop.GetTarget()),
+		RequestedBy: defaultDash(t.GetRequestedBy()), Rationale: defaultDash(prop.GetRationale()),
 	}
 	m.activeHITL = h
-	m.decisionIdx = decisionAccept
+	m.decisionIdx = decisionReject // Fail-safe default: never auto-approve on Enter.
 	m.focus = focusDecision
 	m.appendEntry(feedEntry{Kind: entryHITL, Timestamp: time.Now(), HITL: h})
 	m.syncLayout()
@@ -299,7 +299,7 @@ func (m *Model) activateHITLFromPlan(p *vraxterv1.ExecutionPlan) {
 		Rationale:   defaultDash(p.GetSummary()),
 	}
 	m.activeHITL = h
-	m.decisionIdx = decisionAccept
+	m.decisionIdx = decisionReject // Fail-safe default: require explicit selection before ACCEPT.
 	m.focus = focusDecision
 	m.syncLayout()
 }
