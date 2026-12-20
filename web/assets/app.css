@@ -1042,3 +1042,97 @@ pre.code-block {
   color: var(--text-muted);
 }
 .topo-legend-item { display: inline-flex; align-items: center; gap: 5px; }
+
+/* Thinking / In-Flight Cognitive State & PlanGate Detail Polish */
+@keyframes vxSpin {
+  to { transform: rotate(360deg); }
+}
+@keyframes vxLogoPulse {
+  0%, 100% { opacity: 1; text-shadow: 0 0 8px rgba(176, 114, 87, 0.55); }
+  50% { opacity: 0.48; text-shadow: none; }
+}
+@keyframes vxDotBounce {
+  0%, 80%, 100% { opacity: 0.28; transform: translateY(0); }
+  40% { opacity: 1; transform: translateY(-2px); }
+}
+.btn:disabled {
+  opacity: 0.62;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+.btn-busy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.vx-spinner {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border: 1.75px solid rgba(176, 114, 87, 0.28);
+  border-top-color: var(--copper-light, #d2a38a);
+  border-radius: 50%;
+  animation: vxSpin 0.8s linear infinite;
+  flex-shrink: 0;
+}
+.vx-spinner-btn {
+  border-color: rgba(255, 255, 255, 0.32);
+  border-top-color: currentColor;
+}
+.chat-turn-thinking {
+  border-left-color: var(--copper-light, #d2a38a);
+  background: var(--bg-elevated);
+}
+.vx-thinking-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.vx-logo-pulse {
+  display: inline-block;
+  color: var(--copper-light, #d2a38a);
+  animation: vxLogoPulse 1.4s ease-in-out infinite;
+}
+.chat-turn-thinking-body {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.vx-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-left: 1px;
+}
+.vx-dots span {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--copper-light, #d2a38a);
+  animation: vxDotBounce 1.2s ease-in-out infinite;
+}
+.vx-dots span:nth-child(2) { animation-delay: 0.16s; }
+.vx-dots span:nth-child(3) { animation-delay: 0.32s; }
+
+.plan-detail-box .kv-val {
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.plan-step-card .code-box {
+  margin: 6px 0 0;
+  padding: 8px 10px;
+  background: var(--bg-root);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-primary);
+  overflow-x: auto;
+  max-width: 100%;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
