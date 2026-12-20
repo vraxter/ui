@@ -58,6 +58,9 @@ const state = {
   expandedPlanId: null,
   activeSession: null,
   lastConverseResp: null,
+  intelSending: false,
+  intelPendingUserText: null,
+  intelResolvingPlanId: null,
   showIntelSessions: true,
   showIntelContext: true,
   playbooks: [],
@@ -73,7 +76,11 @@ const state = {
   llmPopupRoute: "direct",    // "direct" (Zero-LLM) | "llm" (Cognitive)
   llmPopupTurns: [],
   llmPopupPendingPlan: null,
+  llmPopupLastResp: null,
+  llmPopupSessionId: null,
   llmPopupSending: false,
+  llmPopupSendingDirect: false,
+  llmPopupResolving: false,
 };
 let navAbort = null;
 let sseRenderTimer = null;
@@ -281,11 +288,79 @@ let toastTimer = null;
 function showToast(msg, tone = "info") {
   const el = $("toast");
   el.className = `toast ${tone === "error" ? "toast-error" : tone === "ok" ? "toast-ok" : ""}`;
-  el.innerHTML = `<span>${esc(msg)}</span><button type="button" class="btn-icon" id="toast-close">✕</button>`;
+  el.innerHTML = `<span>${esc(msg)}</span><button type="button" class="btn-icon" id="toast-close" aria-label="Dismiss">✕</button>`;
   el.classList.remove("hidden");
   $("toast-close").onclick = () => el.classList.add("hidden");
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => el.classList.add("hidden"), 5000);
+  const ttl = tone === "error" ? 8500 : 5000;
+  toastTimer = setTimeout(() => el.classList.add("hidden"), ttl);
+}
+
+function decodeBase64UTF8(b64) {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
+function buildSchemaTemplate(schema, depth = 0) {
+  if (!schema || typeof schema !== "object" || depth > 4) return {};
+  if (schema.default !== undefined) return schema.default;
+  if (Array.isArray(schema.examples) && schema.examples.length > 0) return schema.examples[0];
+  if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum[0];
+  const typ = Array.isArray(schema.type) ? schema.type[0] : schema.type;
+  if (typ === "object" || schema.properties) {
+    const out = {};
+    const props = schema.properties || {};
+    const req = new Set(Array.isArray(schema.required) ? schema.required : []);
+    const keys = Object.keys(props);
+    const chosen = req.size > 0 ? keys.filter((k) => req.has(k)) : keys.slice(0, 6);
+    for (const k of chosen) {
+      out[k] = buildSchemaTemplate(props[k], depth + 1);
+    }
+    return out;
+  }
+  if (typ === "array") {
+    return schema.items ? [buildSchemaTemplate(schema.items, depth + 1)] : [];
+  }
+  if (typ === "boolean") return false;
+  if (typ === "integer" || typ === "number") return typeof schema.minimum === "number" ? schema.minimum : 0;
+  if (typ === "string") {
+    if (schema.format === "uri") return "https://example.com";
+    if (schema.format === "hostname") return "example.com";
+    return "";
+  }
+  return {};
+}
+
+function skillInputTemplate(skillName) {
+  if (!skillName) return "{}";
+  const cap = state.capabilities.find((c) => c.provider_name === skillName || c.capability_id === skillName);
+  if (!cap || !cap.input_schema) return "{}";
+  let schema = cap.input_schema;
+  if (typeof schema === "string") {
+    try { schema = JSON.parse(schema); } catch { return "{}"; }
+  }
+  if (!schema || typeof schema !== "object") return "{}";
+  const tpl = buildSchemaTemplate(schema, 0);
+  if (!tpl || typeof tpl !== "object" || Object.keys(tpl).length === 0) return "{}";
+  return JSON.stringify(tpl, null, 2);
+}
+
+function renderThinkingTurn(label, detail) {
+  return `
+    <div class="chat-turn chat-turn-thinking" role="status" aria-live="polite" aria-busy="true">
+      <div class="chat-turn-hdr">
+        <span class="vx-thinking-brand"><span class="vx-logo-pulse">═(●)═</span> VRAXTER</span>
+        <span>${esc(label)}</span>
+      </div>
+      <div class="chat-turn-thinking-body">
+        <span class="vx-spinner" aria-hidden="true"></span>
+        <span>${esc(detail)}</span>
+        <span class="vx-dots" aria-hidden="true"><span></span><span></span><span></span></span>
+      </div>
+    </div>
+  `;
 }
 
 async function apiGet(path, signal) {
@@ -665,11 +740,26 @@ function updateLLMPopupContext() {
   }
 }
 
+function syncPopupComposerState() {
+  const busy = state.llmPopupSending || state.llmPopupResolving;
+  const inp = $("llm-popup-input");
+  const btn = $("llm-popup-submit");
+  if (inp) inp.disabled = busy;
+  if (btn) {
+    btn.disabled = busy;
+    btn.classList.toggle("btn-busy", busy);
+    btn.innerHTML = busy
+      ? `<span class="vx-spinner vx-spinner-btn" aria-hidden="true"></span><span>${state.llmPopupResolving ? "Resolving…" : "Thinking…"}</span>`
+      : "Execute";
+  }
+}
+
 function renderLLMPopupFeed() {
   const feed = $("llm-popup-feed");
   if (!feed) return;
+  syncPopupComposerState();
   const ctx = getActiveViewContext();
-  if (state.llmPopupTurns.length === 0) {
+  if (state.llmPopupTurns.length === 0 && !state.llmPopupSending && !state.llmPopupResolving) {
     const isDirect = state.llmPopupRoute === "direct";
     feed.innerHTML = `
       <div class="empty-state">
@@ -692,9 +782,18 @@ function renderLLMPopupFeed() {
   `).join("");
 
   const plan = state.llmPopupPendingPlan;
-  const planHTML = plan ? renderPlanCard(plan, { prefix: "popup", resp: state.lastConverseResp }) : "";
+  const planHTML = plan ? renderPlanCard(plan, { prefix: "popup", resp: state.llmPopupLastResp, resolving: state.llmPopupResolving }) : "";
 
-  feed.innerHTML = turnsHTML + planHTML;
+  let thinkingHTML = "";
+  if (state.llmPopupSending) {
+    thinkingHTML = state.llmPopupSendingDirect
+      ? renderThinkingTurn("Kernel · Direct", "Executing deterministic command in Trust Kernel")
+      : renderThinkingTurn("Cognitive · LLM", "Reasoning via local engine & policy guardrails");
+  } else if (state.llmPopupResolving) {
+    thinkingHTML = renderThinkingTurn("PlanGate", "Resolving execution plan in Trust Kernel");
+  }
+
+  feed.innerHTML = turnsHTML + planHTML + thinkingHTML;
   feed.scrollTop = feed.scrollHeight;
 
   $("popup-approve-plan")?.addEventListener("click", () => resolvePopupPlan(true));
@@ -792,10 +891,11 @@ async function runDirectDeterministicCommand(raw) {
 }
 
 async function sendLLMPopupPrompt(userText) {
-  if (!userText || state.llmPopupSending) return;
+  if (!userText || state.llmPopupSending || state.llmPopupResolving) return;
   const ctx = getActiveViewContext();
-  state.llmPopupSending = true;
   const isDirect = state.llmPopupRoute === "direct" || userText.trim().startsWith("/");
+  state.llmPopupSending = true;
+  state.llmPopupSendingDirect = isDirect;
   state.llmPopupTurns.push({ role: "user", text: userText, ctxLabel: isDirect ? "Zero-LLM" : ctx.label });
   renderLLMPopupFeed();
 
@@ -804,19 +904,19 @@ async function sendLLMPopupPrompt(userText) {
       const reply = await runDirectDeterministicCommand(userText);
       state.llmPopupTurns.push({ role: "assistant", text: reply, ctxLabel: "Kernel · Direct" });
     } else {
-      if (!state.activeSessionId) {
+      if (!state.llmPopupSessionId) {
         const created = await apiPost("/api/intelligence/sessions/create", { title: `Contextual: ${ctx.label}`.slice(0, 48) });
         if (created?.session?.session_id) {
           state.sessions.unshift(created.session);
-          state.activeSessionId = created.session.session_id;
+          state.llmPopupSessionId = created.session.session_id;
         }
       }
       const resp = await apiPost("/api/intelligence/converse", {
-        session_id: state.activeSessionId,
+        session_id: state.llmPopupSessionId,
         message: `${ctx.promptPrefix}\n\n${userText}`,
         plan_mode: $("llm-popup-mode").value,
       });
-      state.lastConverseResp = resp;
+      state.llmPopupLastResp = resp ? { ...resp, session_id: resp.session_id || state.llmPopupSessionId } : null;
       state.llmPopupPendingPlan = resp?.pending_plan || resp?.plan || null;
       const reply = resp?.assistant_message || (state.llmPopupPendingPlan ? "ExecutionPlan generated — review and authorize below." : "Request processed by Trust Kernel.");
       state.llmPopupTurns.push({ role: "assistant", text: reply, ctxLabel: "Cognitive · LLM" });
@@ -826,24 +926,31 @@ async function sendLLMPopupPrompt(userText) {
     state.llmPopupTurns.push({ role: "assistant", text: `Trust Kernel response: ${err.message}`, ctxLabel: "Notice" });
   } finally {
     state.llmPopupSending = false;
+    state.llmPopupSendingDirect = false;
     renderLLMPopupFeed();
+    $("llm-popup-input")?.focus();
   }
 }
 
 async function resolvePopupPlan(approved) {
   const plan = state.llmPopupPendingPlan;
-  if (!plan) return;
+  if (!plan || state.llmPopupResolving || state.llmPopupSending) return;
+  state.llmPopupResolving = true;
+  renderLLMPopupFeed();
   try {
     const resp = await apiPost("/api/intelligence/resolve-plan", {
-      session_id: state.activeSessionId, plan_id: plan.plan_id, approved,
+      session_id: state.llmPopupSessionId || state.activeSessionId, plan_id: plan.plan_id, approved,
     });
+    state.llmPopupLastResp = resp;
     state.llmPopupPendingPlan = null;
     state.llmPopupTurns.push({ role: "assistant", text: resp?.assistant_message || (approved ? "Plan approved & executed." : "Plan rejected."), ctxLabel: "PlanGate" });
     await syncCoreState();
-    renderLLMPopupFeed();
     renderCurrentView();
   } catch (err) {
     showToast(err.message, "error");
+  } finally {
+    state.llmPopupResolving = false;
+    renderLLMPopupFeed();
   }
 }
 
@@ -1365,13 +1472,26 @@ function bindWorkflowsEvents() {
 // ---------- 4. INTELLIGENCE WORKSPACE ----------
 function parseStepParams(raw) {
   if (!raw) return "{}";
-  try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return String(raw); }
+  if (typeof raw === "object") return JSON.stringify(raw, null, 2);
+  const str = String(raw).trim();
+  if (!str) return "{}";
+  try {
+    return JSON.stringify(JSON.parse(str), null, 2);
+  } catch {}
+  try {
+    const decoded = decodeBase64UTF8(str).trim();
+    if (decoded) {
+      try { return JSON.stringify(JSON.parse(decoded), null, 2); } catch { return decoded; }
+    }
+  } catch {}
+  return str;
 }
 
 function renderPlanCard(plan, opts = {}) {
   if (!plan) return "";
   const prefix = opts.prefix || "btn";
   const resp = opts.resp || null;
+  const resolving = Boolean(opts.resolving);
   const rawStatus = String(plan.status || "pending_confirmation").toLowerCase();
   const isPending = rawStatus === "" || rawStatus === "pending_confirmation" || rawStatus === "pending";
   const isExecuted = rawStatus === "executed" || rawStatus === "approved" || rawStatus === "completed";
@@ -1379,6 +1499,7 @@ function renderPlanCard(plan, opts = {}) {
   const expanded = state.expandedPlanId === plan.plan_id;
   const badgeClass = isPending ? "pill-copper" : isExecuted ? "pill-emerald" : "pill-crimson";
   const badgeLabel = isPending ? "PENDING PLAN" : isExecuted ? "PLAN EXECUTED" : "PLAN REJECTED";
+  const statusLabel = rawStatus.replace(/_/g, " ");
   const approveId = prefix === "popup" ? "popup-approve-plan" : "btn-approve-plan";
   const rejectId = prefix === "popup" ? "popup-reject-plan" : "btn-reject-plan";
   const executedActions = Array.isArray(resp?.executed_actions) ? resp.executed_actions : [];
@@ -1393,11 +1514,13 @@ function renderPlanCard(plan, opts = {}) {
       <p class="secondary fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 18))}</p>
       <div class="row-gap mt-sm">
         <button type="button" class="btn btn-sm btn-ghost" data-toggle-plan-detail="${esc(plan.plan_id)}">
-          ${expanded ? "Ocultar detalle" : "Ver detalle"}
+          ${expanded ? "Hide details" : "View details"}
         </button>
         ${isPending ? `
-          <button type="button" class="btn btn-sm btn-emerald" id="${approveId}" data-plan-id="${esc(plan.plan_id)}">Approve</button>
-          <button type="button" class="btn btn-sm btn-crimson" id="${rejectId}" data-plan-id="${esc(plan.plan_id)}">Reject</button>
+          <button type="button" class="btn btn-sm btn-emerald ${resolving ? "btn-busy" : ""}" id="${approveId}" data-plan-id="${esc(plan.plan_id)}" ${resolving ? "disabled" : ""}>
+            ${resolving ? `<span class="vx-spinner vx-spinner-btn" aria-hidden="true"></span><span>Resolving…</span>` : "Approve"}
+          </button>
+          <button type="button" class="btn btn-sm btn-crimson" id="${rejectId}" data-plan-id="${esc(plan.plan_id)}" ${resolving ? "disabled" : ""}>Reject</button>
         ` : ""}
       </div>
       ${expanded ? `
@@ -1405,7 +1528,7 @@ function renderPlanCard(plan, opts = {}) {
           <div class="kv-grid mb-sm">
             <span class="kv-key">Plan ID</span><span class="kv-val mono fs-xs">${esc(plan.plan_id || "—")}</span>
             <span class="kv-key">Plan Hash</span><span class="kv-val mono fs-xs">${esc(shortHash(plan.plan_hash || "", 24))}</span>
-            <span class="kv-key">Status</span><span class="kv-val mono fs-xs">${esc(rawStatus)}</span>
+            <span class="kv-key">Status</span><span class="kv-val mono fs-xs">${esc(statusLabel)}</span>
           </div>
           ${steps.length === 0 ? `<div class="muted fs-xs">No structured steps attached.</div>` : steps.map((st, idx) => `
             <div class="plan-step-card">
@@ -1458,11 +1581,45 @@ async function loadSession(id) {
 function renderIntelligence() {
   const cog = state.config?.cognitive || {};
   const airgap = state.health?.airgap_mode;
+  const circuit = String(state.health?.cognitive_circuit || "closed").toLowerCase();
   const turns = state.activeSession?.turns || [];
-  const respForSession = (state.lastConverseResp && (!state.lastConverseResp.session_id || state.lastConverseResp.session_id === state.activeSessionId))
+  const respForSession = (state.lastConverseResp && state.lastConverseResp.session_id && state.lastConverseResp.session_id === state.activeSessionId)
     ? state.lastConverseResp : null;
   const plan = respForSession?.pending_plan || respForSession?.plan || null;
   const showRail = state.showIntelSessions || state.showIntelContext;
+  const busy = state.intelSending || Boolean(state.intelResolvingPlanId);
+
+  const turnsHTML = turns.map((t) => {
+    const kind = String(t.kind || t.role || "").toLowerCase();
+    const isUser = kind === "user";
+    const sender = isUser
+      ? esc(t.author_principal || t.principal_id || state.auth?.operator || "OPERATOR")
+      : (kind === "skill_result" ? "═(●)═ VRAXTER · SKILL" : "═(●)═ VRAXTER");
+    const ts = fmtTime(t.created_at_unix_ns || t.timestamp);
+    return `
+      <div class="chat-turn ${isUser ? "user" : ""}">
+        <div class="chat-turn-hdr"><span>${sender}</span><span>${ts}</span></div>
+        <div class="chat-turn-body">${esc(t.content || "")}</div>
+      </div>
+    `;
+  }).join("");
+
+  const pendingUserHTML = state.intelSending && state.intelPendingUserText ? `
+    <div class="chat-turn user">
+      <div class="chat-turn-hdr"><span>${esc(state.auth?.operator || "OPERATOR")}</span><span>now</span></div>
+      <div class="chat-turn-body">${esc(state.intelPendingUserText)}</div>
+    </div>
+  ` : "";
+
+  let thinkingHTML = "";
+  if (state.intelSending) {
+    thinkingHTML = renderThinkingTurn(
+      cog.enabled ? `${cog.provider || "local"} · ${cog.model || "model"}` : "Kernel · Direct",
+      cog.enabled ? "Reasoning via local engine & policy guardrails" : "Processing request in Trust Kernel",
+    );
+  } else if (state.intelResolvingPlanId) {
+    thinkingHTML = renderThinkingTurn("PlanGate", "Executing approved plan in Trust Kernel");
+  }
 
   return `
     <div class="intel-shell">
@@ -1486,24 +1643,21 @@ function renderIntelligence() {
             <span class="mono muted fs-xs">PlanGate · PolicyGate</span>
           </div>
           <div id="chat-feed" class="chat-feed">
-            ${turns.length === 0 ? `
+            ${turns.length === 0 && !pendingUserHTML && !thinkingHTML ? `
               <div class="empty-state"><strong>Express an operational goal or run a direct command</strong>All proposals pass through PlanGate and PolicyGate before execution.</div>
-            ` : turns.map((t) => `
-              <div class="chat-turn ${String(t.role).toLowerCase() === "user" ? "user" : ""}">
-                <div class="chat-turn-hdr"><span>${String(t.role).toLowerCase() === "user" ? esc(t.principal_id || "OPERATOR") : "═(●)═ VRAXTER"}</span><span>${fmtTime(t.timestamp)}</span></div>
-                <div class="chat-turn-body">${esc(t.content || "")}</div>
-              </div>
-            `).join("")}
+            ` : `${turnsHTML}${pendingUserHTML}${thinkingHTML}`}
           </div>
           <form id="intel-form" class="chat-composer">
-            <textarea id="intel-input" rows="2" placeholder="Describe an objective, investigation, or operational query..."></textarea>
+            <textarea id="intel-input" rows="2" placeholder="Describe an objective, investigation, or operational query..." ${busy ? "disabled" : ""}></textarea>
             <div class="chat-composer-row">
-              <select id="intel-plan-mode" class="select-compact">
+              <select id="intel-plan-mode" class="select-compact" ${busy ? "disabled" : ""}>
                 <option value="plan_first">PlanGate: Review plan</option>
                 <option value="auto">PlanGate: Auto</option>
               </select>
               <div class="flex-1"></div>
-              <button type="submit" class="btn btn-sm btn-copper">Send</button>
+              <button id="intel-submit" type="submit" class="btn btn-sm btn-copper ${busy ? "btn-busy" : ""}" ${busy ? "disabled" : ""}>
+                ${busy ? `<span class="vx-spinner vx-spinner-btn" aria-hidden="true"></span><span>${state.intelResolvingPlanId ? "Resolving…" : "Thinking…"}</span>` : "Send"}
+              </button>
             </div>
           </form>
         </div>
@@ -1535,12 +1689,13 @@ function renderIntelligence() {
               <section class="panel intel-rail-context">
                 <div class="panel-header"><h3>PlanGate &amp; Context</h3></div>
                 <div class="panel-body scroll-y stack-md">
-                  ${plan ? renderPlanCard(plan, { prefix: "btn", resp: respForSession }) : `<div class="muted fs-sm">No pending execution plan.</div>`}
+                  ${plan ? renderPlanCard(plan, { prefix: "btn", resp: respForSession, resolving: state.intelResolvingPlanId === plan.plan_id }) : `<div class="muted fs-sm">No pending execution plan.</div>`}
                   <div class="section-sep">
                     <span class="eyebrow mb-sm">CONTEXT</span>
                     <div class="kv-grid">
                       <span class="kv-key">Isolation</span><span class="kv-val mono">${airgap ? "Airgap" : "Hybrid"}</span>
                       <span class="kv-key">Engine</span><span class="kv-val mono">${cog.enabled ? esc(cog.model || "local") : "Zero-LLM"}</span>
+                      <span class="kv-key">Circuit</span><span class="kv-val mono">${esc(circuit)}</span>
                       <span class="kv-key">Skills</span><span class="kv-val mono">${state.skills.length}</span>
                     </div>
                   </div>
@@ -1555,6 +1710,8 @@ function renderIntelligence() {
 }
 
 function bindIntelligenceEvents() {
+  const feed = $("chat-feed");
+  if (feed) feed.scrollTop = feed.scrollHeight;
   $("btn-toggle-sessions")?.addEventListener("click", () => { state.showIntelSessions = !state.showIntelSessions; renderCurrentView(); });
   $("btn-toggle-context")?.addEventListener("click", () => { state.showIntelContext = !state.showIntelContext; renderCurrentView(); });
   $("intel-new-session-form")?.addEventListener("submit", async (e) => {
@@ -1584,39 +1741,59 @@ function bindIntelligenceEvents() {
   });
   $("intel-form")?.addEventListener("submit", async (e) => {
     e.preventDefault();
-    const msg = $("intel-input").value.trim();
+    if (state.intelSending || state.intelResolvingPlanId) return;
+    const inp = $("intel-input");
+    const msg = inp.value.trim();
     if (!msg) return;
+    const planMode = $("intel-plan-mode").value;
+    state.intelSending = true;
+    state.intelPendingUserText = msg;
+    inp.value = "";
+    renderCurrentView();
     try {
       if (!state.activeSessionId) {
         const created = await apiPost("/api/intelligence/sessions/create", { title: msg.slice(0, 38) });
         if (created?.session?.session_id) { state.sessions.unshift(created.session); state.activeSessionId = created.session.session_id; }
       }
-      state.lastConverseResp = await apiPost("/api/intelligence/converse", {
-        session_id: state.activeSessionId, message: msg, plan_mode: $("intel-plan-mode").value,
+      const resp = await apiPost("/api/intelligence/converse", {
+        session_id: state.activeSessionId, message: msg, plan_mode: planMode,
       });
-      $("intel-input").value = "";
+      state.lastConverseResp = resp ? { ...resp, session_id: resp.session_id || state.activeSessionId } : null;
       await loadSession(state.activeSessionId);
       await syncCoreState();
+    } catch (err) {
+      showToast(err.message, "error");
+    } finally {
+      state.intelSending = false;
+      state.intelPendingUserText = null;
       renderCurrentView();
-    } catch (err) { showToast(err.message, "error"); }
+      $("intel-input")?.focus();
+    }
   });
-  $("btn-approve-plan")?.addEventListener("click", (e) => resolveIntelPlan(e.target.dataset.planId, true));
-  $("btn-reject-plan")?.addEventListener("click", (e) => resolveIntelPlan(e.target.dataset.planId, false));
+  $("btn-approve-plan")?.addEventListener("click", (e) => resolveIntelPlan(e.currentTarget.dataset.planId, true));
+  $("btn-reject-plan")?.addEventListener("click", (e) => resolveIntelPlan(e.currentTarget.dataset.planId, false));
 }
 
 async function resolveIntelPlan(planId, approved) {
+  if (!planId || state.intelResolvingPlanId || state.intelSending) return;
+  state.intelResolvingPlanId = planId;
+  renderCurrentView();
   try {
     const resp = await apiPost("/api/intelligence/resolve-plan", { session_id: state.activeSessionId, plan_id: planId, approved });
     if (resp?.plan && !resp.plan.status) resp.plan.status = approved ? "executed" : "rejected";
     if (!resp?.plan && state.lastConverseResp?.plan) {
       resp.plan = { ...state.lastConverseResp.plan, status: approved ? "executed" : "rejected" };
     }
-    state.lastConverseResp = resp;
+    state.lastConverseResp = resp ? { ...resp, session_id: resp.session_id || state.activeSessionId } : null;
     showToast(approved ? "Plan approved & executed." : "Plan rejected.", "ok");
     await loadSession(state.activeSessionId);
     await syncCoreState();
+  } catch (e) {
+    showToast(e.message, "error");
+  } finally {
+    state.intelResolvingPlanId = null;
     renderCurrentView();
-  } catch (e) { showToast(e.message, "error"); }
+  }
 }
 
 // ---------- 5. SECURITY OPERATIONS ----------
@@ -2233,6 +2410,7 @@ function bindCapabilitiesEvents() {
 async function openSkillDrawer(skillName) {
   let info = null;
   try { const resp = await apiGet(`/api/skills/inspect?name=${encodeURIComponent(skillName)}`); info = resp?.skill || resp; } catch {}
+  const defaultInput = skillInputTemplate(skillName);
   openDrawer("CAPABILITY", skillName, `
     <div class="kv-grid">
       <span class="kv-key">Skill</span><span class="kv-val mono">${esc(skillName)}</span>
@@ -2244,19 +2422,29 @@ async function openSkillDrawer(skillName) {
       <span class="eyebrow mb-xs">TEST DIRECT EXECUTION (ZERO LLM)</span>
       <label class="field mb-sm">
         <span>Input JSON</span>
-        <textarea id="drawer-skill-input" rows="4" class="mono">{}</textarea>
+        <textarea id="drawer-skill-input" rows="5" class="mono">${esc(defaultInput)}</textarea>
       </label>
       <button id="drawer-run-skill" class="btn btn-copper btn-block">Execute in Wazero Sandbox</button>
     </div>
     <div id="drawer-skill-out"></div>
   `);
   $("drawer-run-skill").onclick = async () => {
+    const btn = $("drawer-run-skill");
+    btn.disabled = true;
+    btn.classList.add("btn-busy");
+    btn.innerHTML = `<span class="vx-spinner vx-spinner-btn" aria-hidden="true"></span><span>Executing…</span>`;
     try {
       const res = await apiPost("/api/skills/execute", { skill_name: skillName, input: JSON.parse($("drawer-skill-input").value || "{}") });
       $("drawer-skill-out").innerHTML = `<pre class="code-block">${esc(prettyJSON(res))}</pre>`;
       showToast(`Executed ${skillName}.`, "ok");
       await syncCoreState();
-    } catch (e) { $("drawer-skill-out").innerHTML = `<div class="inline-error">${esc(e.message)}</div>`; }
+    } catch (e) {
+      $("drawer-skill-out").innerHTML = `<div class="inline-error">${esc(e.message)}</div>`;
+    } finally {
+      btn.disabled = false;
+      btn.classList.remove("btn-busy");
+      btn.textContent = "Execute in Wazero Sandbox";
+    }
   };
 }
 
@@ -2616,18 +2804,29 @@ function openNewObjectiveModal() {
   const list = state.skills.length > 0 ? state.skills.map((s) => s.name) : state.capabilities.map((c) => c.provider_name || c.capability_id);
   sel.innerHTML = list.length > 0 ? list.map((n) => `<option value="${esc(n)}">${esc(n)}</option>`).join("") : `<option value="">(no skills loaded)</option>`;
   $("obj-modal-error").classList.add("hidden");
+  updateObjectiveModalFields(true);
   $("modal-objective").classList.remove("hidden");
 }
 
-function updateObjectiveModalFields() {
+function updateObjectiveModalFields(forceTemplate = false) {
   const mode = $("obj-mode").value;
   $("obj-skill-wrap").classList.toggle("hidden", mode !== "skill_dag");
   $("obj-input-wrap").classList.toggle("hidden", mode === "planner");
-  if (mode === "custom_dag" && $("obj-payload").value.trim() === "{}") {
-    const sk = $("obj-skill-select").value || "my-skill";
-    $("obj-payload").value = JSON.stringify({
-      nodes: [{ node_id: "step_1", name: sk, capability: sk, target: sk, action_kind: "wasm_skill", static_input: {} }],
-    }, null, 2);
+  const sk = $("obj-skill-select").value || "my-skill";
+  if (mode === "skill_dag") {
+    const cur = $("obj-payload").value.trim();
+    if (forceTemplate || cur === "" || cur === "{}") {
+      $("obj-payload").value = skillInputTemplate(sk);
+    }
+  } else if (mode === "custom_dag") {
+    const cur = $("obj-payload").value.trim();
+    if (forceTemplate || cur === "" || cur === "{}") {
+      let sampleInput = {};
+      try { sampleInput = JSON.parse(skillInputTemplate(sk)); } catch {}
+      $("obj-payload").value = JSON.stringify({
+        nodes: [{ node_id: "step_1", name: sk, capability: sk, target: sk, action_kind: "wasm_skill", static_input: sampleInput }],
+      }, null, 2);
+    }
   }
 }
 
@@ -2701,6 +2900,7 @@ async function init() {
   });
   $("llm-popup-form").addEventListener("submit", async (e) => {
     e.preventDefault();
+    if (state.llmPopupSending || state.llmPopupResolving) return;
     const inp = $("llm-popup-input");
     const txt = inp.value.trim();
     if (!txt) return;
@@ -2719,7 +2919,8 @@ async function init() {
     }
   });
 
-  $("obj-mode").addEventListener("change", updateObjectiveModalFields);
+  $("obj-mode").addEventListener("change", () => updateObjectiveModalFields(true));
+  $("obj-skill-select").addEventListener("change", () => updateObjectiveModalFields(true));
   $("new-objective-form").addEventListener("submit", async (e) => {
     e.preventDefault();
     const errEl = $("obj-modal-error");
