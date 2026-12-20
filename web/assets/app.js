@@ -266,6 +266,153 @@ function prettyJSON(v) {
   }
 }
 
+function highlightJSON(val) {
+  let text = "";
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    try { text = JSON.stringify(JSON.parse(trimmed), null, 2); } catch { text = val; }
+  } else {
+    text = prettyJSON(val);
+  }
+  const tokenRe = /("(?:\\.|[^"\\])*")(\s*:)?|\b(true|false)\b|\b(null)\b|(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)/g;
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = tokenRe.exec(text)) !== null) {
+    if (m.index > last) out += esc(text.slice(last, m.index));
+    if (m[1] !== undefined) {
+      if (m[2]) out += `<span class="json-key">${esc(m[1])}</span>${esc(m[2])}`;
+      else out += `<span class="json-str">${esc(m[1])}</span>`;
+    } else if (m[3] !== undefined) {
+      out += `<span class="json-bool">${esc(m[3])}</span>`;
+    } else if (m[4] !== undefined) {
+      out += `<span class="json-null">${esc(m[4])}</span>`;
+    } else if (m[5] !== undefined) {
+      out += `<span class="json-num">${esc(m[5])}</span>`;
+    }
+    last = tokenRe.lastIndex;
+  }
+  if (last < text.length) out += esc(text.slice(last));
+  return out;
+}
+
+function renderInlineMD(raw) {
+  const codeSlots = [];
+  const withPlaceholders = String(raw ?? "").replace(/`([^`\n]+)`/g, (_, code) => {
+    const idx = codeSlots.length;
+    codeSlots.push(`<code class="md-inline-code">${esc(code)}</code>`);
+    return `\u0000CODE${idx}\u0000`;
+  });
+  let s = esc(withPlaceholders);
+  s = s.replace(/\*\*([^*\n]+?)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/(^|[^*])\*([^*\n]+?)\*(?!\*)/g, "$1<em>$2</em>");
+  return s.replace(/\u0000CODE(\d+)\u0000/g, (_, i) => codeSlots[Number(i)] || "");
+}
+
+function renderMarkdownBlocks(chunk) {
+  const lines = chunk.replace(/\r\n/g, "\n").split("\n");
+  const out = [];
+  let para = [];
+  let listType = null;
+  let listItems = [];
+
+  const flushPara = () => {
+    if (para.length === 0) return;
+    out.push(`<p class="md-p">${para.map((l) => renderInlineMD(l)).join("<br>")}</p>`);
+    para = [];
+  };
+  const flushList = () => {
+    if (!listType || listItems.length === 0) return;
+    const tag = listType === "ol" ? "ol" : "ul";
+    const cls = listType === "ol" ? "md-list md-olist" : "md-list";
+    out.push(`<${tag} class="${cls}">${listItems.map((it) => `<li>${renderInlineMD(it)}</li>`).join("")}</${tag}>`);
+    listType = null;
+    listItems = [];
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trimEnd();
+    const trimmed = line.trim();
+    if (!trimmed) {
+      flushPara();
+      flushList();
+      continue;
+    }
+    if (/^(-{3,}|\*{3,})$/.test(trimmed)) {
+      flushPara();
+      flushList();
+      out.push(`<hr class="md-hr">`);
+      continue;
+    }
+    const hMatch = trimmed.match(/^(#{1,3})\s+(.+)$/);
+    if (hMatch) {
+      flushPara();
+      flushList();
+      const lvl = hMatch[1].length;
+      out.push(`<div class="md-h${lvl}">${renderInlineMD(hMatch[2])}</div>`);
+      continue;
+    }
+    const qMatch = trimmed.match(/^>\s?(.*)$/);
+    if (qMatch) {
+      flushPara();
+      flushList();
+      out.push(`<blockquote class="md-quote">${renderInlineMD(qMatch[1])}</blockquote>`);
+      continue;
+    }
+    const ulMatch = trimmed.match(/^(?:[-*•])\s+(.+)$/);
+    if (ulMatch) {
+      flushPara();
+      if (listType !== "ul") { flushList(); listType = "ul"; }
+      listItems.push(ulMatch[1]);
+      continue;
+    }
+    const olMatch = trimmed.match(/^\d+\.\s+(.+)$/);
+    if (olMatch) {
+      flushPara();
+      if (listType !== "ol") { flushList(); listType = "ol"; }
+      listItems.push(olMatch[1]);
+      continue;
+    }
+    flushList();
+    para.push(line);
+  }
+  flushPara();
+  flushList();
+  return out.join("");
+}
+
+function renderMarkdown(raw) {
+  const str = String(raw ?? "");
+  const trimmed = str.trim();
+  if (!trimmed) return "";
+  if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+    try {
+      JSON.parse(trimmed);
+      return `<div class="md-code-wrap"><div class="md-code-lang">JSON</div><pre class="md-code">${highlightJSON(trimmed)}</pre></div>`;
+    } catch {}
+  }
+
+  const fenceRe = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  let out = "";
+  let last = 0;
+  let m;
+  while ((m = fenceRe.exec(str)) !== null) {
+    if (m.index > last) out += renderMarkdownBlocks(str.slice(last, m.index));
+    const lang = (m[1] || "").trim().toLowerCase();
+    const code = m[2].replace(/\n$/, "");
+    let isJSON = lang === "json";
+    if (!isJSON && (code.trim().startsWith("{") || code.trim().startsWith("["))) {
+      try { JSON.parse(code.trim()); isJSON = true; } catch {}
+    }
+    const label = isJSON ? "JSON" : (lang ? lang.toUpperCase() : "");
+    const body = isJSON ? highlightJSON(code) : esc(code);
+    out += `<div class="md-code-wrap">${label ? `<div class="md-code-lang">${esc(label)}</div>` : ""}<pre class="md-code">${body}</pre></div>`;
+    last = fenceRe.lastIndex;
+  }
+  if (last < str.length) out += renderMarkdownBlocks(str.slice(last));
+  return out;
+}
+
 function statusPill(status) {
   const s = String(status || "unknown").toLowerCase();
   let cls = "pill";
@@ -777,7 +924,7 @@ function renderLLMPopupFeed() {
         <span>${t.role === "user" ? "YOU" : "═(●)═ VRAXTER"}</span>
         <span>${esc(t.ctxLabel || "")}</span>
       </div>
-      <div class="chat-turn-body">${esc(t.text)}</div>
+      <div class="chat-turn-body ${t.role === "user" ? "" : "md-body"}">${t.role === "user" ? esc(t.text) : renderMarkdown(t.text)}</div>
     </div>
   `).join("");
 
@@ -869,7 +1016,7 @@ async function runDirectDeterministicCommand(raw) {
     const res = await apiPost("/api/skills/execute", { skill_name: skillName, input: parsed });
     await syncCoreState();
     renderCurrentView();
-    return `Direct Wazero execution (${skillName}) · Zero LLM:\n${prettyJSON(res?.objective ? { objective_id: res.objective.objective_id, status: res.objective.status, failure_reason: res.objective.failure_reason, nodes: res.nodes } : res)}`;
+    return `Direct Wazero execution (**${skillName}**) · Zero LLM:\n\`\`\`json\n${prettyJSON(res?.objective ? { objective_id: res.objective.objective_id, status: res.objective.status, failure_reason: res.objective.failure_reason, nodes: res.nodes } : res)}\n\`\`\``;
   }
   if (lower.startsWith("/objective ")) {
     const body = txt.slice(11).trim();
@@ -1396,7 +1543,7 @@ function renderInteractiveDAGSection(plan, nodeRecords) {
           </div>
           ${selRec.error ? `<div class="inline-error mb-sm">${esc(selRec.error)}</div>` : ""}
           <div class="eyebrow mb-xs">Output</div>
-          <pre class="code-block code-md">${esc(prettyJSON(selRec.output || {}))}</pre>
+          <pre class="code-block code-md">${highlightJSON(selRec.output || {})}</pre>
         </div>
       </section>
     </div>
@@ -1511,7 +1658,7 @@ function renderPlanCard(plan, opts = {}) {
         <span class="pill ${badgeClass}">${badgeLabel}</span>
         <span class="pill pill-sapphire">${steps.length} ${steps.length === 1 ? "step" : "steps"}</span>
       </div>
-      <p class="secondary fs-sm my-xs">${esc(plan.summary || shortHash(plan.plan_id, 18))}</p>
+      <div class="secondary fs-sm my-xs md-body">${renderMarkdown(plan.summary || shortHash(plan.plan_id, 18))}</div>
       <div class="row-gap mt-sm">
         <button type="button" class="btn btn-sm btn-ghost" data-toggle-plan-detail="${esc(plan.plan_id)}">
           ${expanded ? "Hide details" : "View details"}
@@ -1537,8 +1684,8 @@ function renderPlanCard(plan, opts = {}) {
                 <span class="pill pill-sapphire">${esc(st.kind || "wasm_skill")}</span>
                 <span class="mono fs-xs">${esc(st.target || "")}</span>
               </div>
-              <div class="fs-xs secondary my-xs">${esc(st.rationale || "No rationale provided.")}</div>
-              ${st.parameters_json ? `<pre class="code-box fs-xs">${esc(parseStepParams(st.parameters_json))}</pre>` : ""}
+              <div class="fs-xs secondary my-xs md-body">${renderMarkdown(st.rationale || "No rationale provided.")}</div>
+              ${st.parameters_json ? `<pre class="code-box fs-xs">${highlightJSON(parseStepParams(st.parameters_json))}</pre>` : ""}
             </div>
           `).join("")}
         </div>
@@ -1599,7 +1746,7 @@ function renderIntelligence() {
     return `
       <div class="chat-turn ${isUser ? "user" : ""}">
         <div class="chat-turn-hdr"><span>${sender}</span><span>${ts}</span></div>
-        <div class="chat-turn-body">${esc(t.content || "")}</div>
+        <div class="chat-turn-body ${isUser ? "" : "md-body"}">${isUser ? esc(t.content || "") : renderMarkdown(t.content || "")}</div>
       </div>
     `;
   }).join("");
@@ -1813,7 +1960,7 @@ function renderSecOps() {
           ${state.playbooks.length === 0 ? `<div class="empty-state"><strong>No playbooks indexed</strong>Promote resolved sessions to build verified offline runbooks.</div>` : state.playbooks.map((pb) => `
             <div class="pad-row">
               <div class="row-between"><strong>${esc(pb.title)}</strong><span class="mono muted fs-xs">${esc(shortHash(pb.playbook_id, 10))}</span></div>
-              <div class="secondary fs-sm mt-xs">${esc(pb.resolution || "")}</div>
+              <div class="secondary fs-sm mt-xs md-body">${renderMarkdown(pb.resolution || "")}</div>
             </div>
           `).join("")}
         </div>
@@ -2139,7 +2286,7 @@ function renderEvidenceCard(ev, objId) {
             <span class="kv-key">Signer PubKey</span><span class="kv-val mono">${esc(shortHash(ev.signer_pub_key, 32))}</span>
             <span class="kv-key">Signature</span><span class="kv-val mono">${esc(shortHash(ev.signature, 32))}</span>
           </div>
-          <pre class="code-block">${esc(prettyJSON(ev))}</pre>
+          <pre class="code-block">${highlightJSON(ev)}</pre>
         `}
       </div>
     </section>
@@ -2435,7 +2582,7 @@ async function openSkillDrawer(skillName) {
     btn.innerHTML = `<span class="vx-spinner vx-spinner-btn" aria-hidden="true"></span><span>Executing…</span>`;
     try {
       const res = await apiPost("/api/skills/execute", { skill_name: skillName, input: JSON.parse($("drawer-skill-input").value || "{}") });
-      $("drawer-skill-out").innerHTML = `<pre class="code-block">${esc(prettyJSON(res))}</pre>`;
+      $("drawer-skill-out").innerHTML = `<pre class="code-block">${highlightJSON(res)}</pre>`;
       showToast(`Executed ${skillName}.`, "ok");
       await syncCoreState();
     } catch (e) {
@@ -2578,7 +2725,7 @@ function renderGovernance() {
                   <button type="button" id="btn-dl-rbac-prop" class="btn btn-sm btn-copper">Download rbac-proposal.json</button>
                   <button type="button" id="btn-goto-apply" class="btn btn-sm btn-ghost">Open Offline Signed Proposal →</button>
                 </div>
-                <pre class="code-block code-sm">${esc(prettyJSON(state.rbacProposal.proposal))}</pre>
+                <pre class="code-block code-sm">${highlightJSON(state.rbacProposal.proposal)}</pre>
               </div>
             ` : ""}
           </div>
@@ -2659,7 +2806,7 @@ function openApprovalDrawer(approvalId) {
     ${m.params ? `
       <details>
         <summary class="eyebrow">Inspect Raw Action Parameters</summary>
-        <pre class="code-block code-sm mt-xs">${esc(prettyJSON(m.params))}</pre>
+        <pre class="code-block code-sm mt-xs">${highlightJSON(m.params)}</pre>
       </details>
     ` : ""}
     <label class="field"><span>Approval Decision Note</span><input id="apr-reason" type="text" value="Authorized via Operations Console"></label>
@@ -2751,7 +2898,7 @@ function renderAdministration() {
     ` : `
       <section class="panel">
         <div class="panel-header"><h3>Active Runtime Configuration (Read-Only Sanitized)</h3></div>
-        <div class="panel-body"><pre class="code-block">${esc(prettyJSON(state.config || {}))}</pre></div>
+        <div class="panel-body"><pre class="code-block">${highlightJSON(state.config || {})}</pre></div>
       </section>
     `}
   `;

@@ -96,4 +96,28 @@ func TestConsoleUXRegressions(t *testing.T) {
 			t.Errorf("app.js missing schema template helper %q", token)
 		}
 	}
+
+	// Safe Markdown & JSON syntax highlighting (zero external CDN, escape-first XSS-safe).
+	for _, token := range []string{
+		"function highlightJSON(",
+		"function renderMarkdown(",
+		"function renderInlineMD(",
+		"md-body",
+	} {
+		if !strings.Contains(js, token) {
+			t.Errorf("app.js missing Markdown/JSON renderer token %q", token)
+		}
+	}
+	for _, token := range []string{
+		".md-body",
+		".md-code-wrap",
+		".json-key",
+		".json-str",
+		".json-num",
+		".json-bool",
+	} {
+		if !strings.Contains(css, token) {
+			t.Errorf("app.css missing Markdown/JSON style rule %q", token)
+		}
+	}
 }
