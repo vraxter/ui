@@ -195,6 +195,12 @@ function flattenReportFindings(obj) {
   return [];
 }
 
+function extractReportDefaultScope(obj) {
+  if (!obj || typeof obj !== "object") return "";
+  const scope = obj.issuer_url || obj.target || obj.checkout_url || obj.pad_id || obj.cohort_id || obj.endpoint || obj.host || obj.cluster || obj.service || "";
+  return typeof scope === "string" ? scope : "";
+}
+
 function extractEvidenceReports(ev) {
   const reports = [];
   const mdArtifacts = [];
@@ -210,6 +216,7 @@ function extractEvidenceReports(ev) {
         overallSeverity: String(out.overall_severity || "INFO").toUpperCase(),
         summary: out.summary || {},
         findings: directFindings,
+        defaultScope: extractReportDefaultScope(out),
       });
     }
     const arts = Array.isArray(out.artifacts) ? out.artifacts : [];
@@ -228,6 +235,7 @@ function extractEvidenceReports(ev) {
               overallSeverity: String(parsed.overall_severity || "INFO").toUpperCase(),
               summary: parsed.summary || {},
               findings: nested,
+              defaultScope: extractReportDefaultScope(parsed) || extractReportDefaultScope(out),
               artifactSha256: a.sha256 || "",
             });
           }
@@ -2223,12 +2231,13 @@ function renderEvidenceCard(ev, objId) {
               <thead><tr><th>Severity</th><th>Control</th><th>Asset / Scope</th><th>Finding &amp; Remediation</th></tr></thead>
               <tbody>
                 ${rep.findings.map((f) => {
-                  const target = f.resource || f.document || f.component || f.package || f.url || f.header || f.container || "—";
+                  const target = f.resource || f.asset || f.document || f.component || f.package || f.url || f.header || f.container || rep.defaultScope || "—";
+                  const control = f.control_id || f.control || f.rule_id || f.check_id || "—";
                   const msg = f.message || f.rule_name || f.title || f.description || "Security control violation";
                   return `
                     <tr>
                       <td>${severityPill(f.severity)}</td>
-                      <td class="mono muted fs-xs">${esc(f.control_id || "—")}</td>
+                      <td class="mono muted fs-xs">${esc(control)}</td>
                       <td class="mono fs-xs">
                         ${esc(shortHash(target, 42))}
                         ${f.line ? `<div class="muted fs-2xs">line ${esc(f.line)}</div>` : ""}

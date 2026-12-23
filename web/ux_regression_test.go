@@ -120,4 +120,16 @@ func TestConsoleUXRegressions(t *testing.T) {
 			t.Errorf("app.css missing Markdown/JSON style rule %q", token)
 		}
 	}
+
+	// Executive Security Findings column fallbacks (control/rule_id/check_id + asset/defaultScope).
+	for _, token := range []string{
+		"function extractReportDefaultScope(",
+		"f.control_id || f.control || f.rule_id || f.check_id",
+		"f.resource || f.asset || f.document",
+		"rep.defaultScope",
+	} {
+		if !strings.Contains(js, token) {
+			t.Errorf("app.js missing Executive Findings fallback token %q", token)
+		}
+	}
 }
